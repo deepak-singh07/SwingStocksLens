@@ -1,0 +1,162 @@
+from datetime import date
+
+import pytest
+
+from engine import db
+from engine.bhavcopy import BhavcopyUnavailable, PriceRow
+from engine.holidays import HolidayCalendar
+from engine.sync import SyncStopped, sync_market_data
+
+
+class FakePriceFetcher:
+    """Days in `unavailable_days` raise; days in `rows_by_day` return those
+    rows; any other day defaults to one generic row, so tests that only
+    care about one specific day don't need to hand-configure every day
+    in the walked range."""
+
+    def __init__(self, rows_by_day=None, unavailable_days=None):
+        self.rows_by_day = rows_by_day or {}
+        self.unavailable_days = unavailable_days or set()
+        self.calls = []
+
+    def fetch_prices(self, day):
+        self.calls.append(day)
+        if day in self.unavailable_days:
+            raise BhavcopyUnavailable(f"no file for {day}")
+        return self.rows_by_day.get(day, [_row("DEFAULT", day)])
+
+
+class FakeCorporateActionsFetcher:
+    def __init__(self, actions=None):
+        self.actions = actions or []
+        self.calls = []
+
+    def fetch(self, from_date, to_date):
+        self.calls.append((from_date, to_date))
+        return self.actions
+
+
+def _calendar(tmp_path):
+    return HolidayCalendar(tmp_path / "cache.json", fetch_live=lambda year: [])
+
+
+def _row(symbol, day, close=100.0):
+    return PriceRow(symbol=symbol, date=day, open=close, high=close, low=close, close=close, volume=1000, delivery_pct=None)
+
+
+def test_sync_saves_each_day_and_advances_last_fetched_date(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    day1, day2 = date(2026, 10, 12), date(2026, 10, 13)  # Mon, Tue -- ordinary weekdays
+    fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)], day2: [_row("TCS", day2)]})
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+
+    summary = sync_market_data(
+        con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+        today=day2,
+    )
+
+    assert summary.days_fetched == [day1, day2]
+    assert db.get_last_fetched_date(con) == day2
+    rows = con.execute("SELECT date, close FROM daily_prices ORDER BY date").fetchall()
+    assert rows == [(day1, 100.0), (day2, 100.0)]
+
+
+def test_resuming_sync_only_fetches_new_days(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    day1 = date(2026, 10, 12)
+    fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)]})
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+
+    summary = sync_market_data(
+        con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+        today=day1,
+    )
+    assert summary.days_fetched == [day1]
+
+    # Calling again with the same "today" should be a no-op: last_fetched_date
+    # already covers everything.
+    summary2 = sync_market_data(
+        con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+        today=day1,
+    )
+    assert summary2.days_fetched == []
+
+
+def test_missing_file_for_a_recent_day_stops_the_sync_but_keeps_earlier_days(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    day1, day2 = date(2026, 10, 12), date(2026, 10, 13)
+    fetcher = FakePriceFetcher(
+        rows_by_day={day1: [_row("TCS", day1)]},
+        unavailable_days={day2},
+    )
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+
+    with pytest.raises(SyncStopped) as exc_info:
+        sync_market_data(
+            con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+            today=day2,  # day2 is "today" itself -- not settled, so no inferring a holiday
+        )
+
+    assert exc_info.value.stopped_at == day2
+    # day1 was saved before the stop.
+    assert db.get_last_fetched_date(con) == day1
+
+
+def test_missing_file_for_an_old_settled_day_is_treated_as_an_inferred_holiday(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    old_day = date(2018, 5, 1)  # Tuesday
+    today = date(2018, 5, 8)  # a week later, so old_day is well past SETTLED_AFTER_DAYS
+    fetcher = FakePriceFetcher(unavailable_days={old_day})
+    db.set_last_fetched_date(con, date(2018, 4, 30))
+
+    summary = sync_market_data(
+        con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+        today=today,
+    )
+
+    assert old_day in summary.days_inferred_holiday
+    assert not calendar.is_trading_day(old_day)
+    # The old settled day shouldn't have been retried 3 times.
+    assert fetcher.calls.count(old_day) == 1
+
+
+def test_corporate_actions_are_fetched_for_the_synced_date_range_and_applied(con, tmp_path):
+    from engine.corporate_actions import CorporateAction
+
+    calendar = _calendar(tmp_path)
+    day1, day2 = date(2026, 10, 12), date(2026, 10, 13)
+    price_fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)], day2: [_row("TCS", day2)]})
+    action = CorporateAction("TCS", day2, "bonus", 0.5, "Bonus 1:1")
+    ca_fetcher = FakeCorporateActionsFetcher(actions=[action])
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+
+    summary = sync_market_data(
+        con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=ca_fetcher, today=day2,
+    )
+
+    assert ca_fetcher.calls == [(day1, day2)]
+    assert summary.corporate_actions_applied == 1
+    close_before = con.execute(
+        "SELECT close FROM daily_prices WHERE symbol='TCS' AND date=?", [day1]
+    ).fetchone()[0]
+    assert close_before == 50.0  # rescaled by the bonus factor
+
+
+def test_corporate_actions_failure_does_not_lose_already_saved_prices(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    day1 = date(2026, 10, 12)
+    price_fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)]})
+
+    class BrokenCorporateActionsFetcher:
+        def fetch(self, from_date, to_date):
+            raise ConnectionError("NSE unreachable")
+
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+    summary = sync_market_data(
+        con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=BrokenCorporateActionsFetcher(),
+        today=day1,
+    )
+
+    assert summary.days_fetched == [day1]
+    assert summary.corporate_actions_error == "NSE unreachable"
+    assert db.get_last_fetched_date(con) == day1
