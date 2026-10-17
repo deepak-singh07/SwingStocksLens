@@ -1,12 +1,16 @@
 # engine (the code)
 
-Each file does one job in the "Sync Market Data" flow described in the HLD.
+Each file does one job in the "Sync Market Data" flow described in the HLD:
+downloading prices and company fundamentals, and turning them into the
+ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
 
 - **`__init__.py`** — marks this folder as a Python package. Empty on purpose.
 - **`config.py`** — where to find things: the data folder, the DuckDB file,
   the holiday cache file. One place to change if any of that moves.
 - **`db.py`** — creates the DuckDB tables (stocks, daily prices, index
-  prices, corporate actions, sync bookkeeping) and connects to the database.
+  prices, corporate actions, quarterly/annual financials, shareholding,
+  the computed daily metrics table, and sync bookkeeping) and connects to
+  the database.
 - **`holidays.py`** — knows which days NSE is closed (weekends plus
   festivals/elections), so the sync skips them instead of trying to
   download a file that doesn't exist. Checks NSE's live holiday list for
@@ -21,10 +25,30 @@ Each file does one job in the "Sync Market Data" flow described in the HLD.
   dividends from NSE, and fixes historical prices so a split doesn't look
   like a 50% crash on the chart (see the HLD's "Split and bonus adjustment"
   example).
-- **`sync.py`** — the conductor: figures out which days of data are missing
-  since the last sync, downloads them one at a time (saving as it goes, so
-  a failure partway through doesn't lose anything already fetched), and
-  applies any new corporate actions.
+- **`xbrl.py`** — a small, generic reader for the government-mandated
+  structured filing format (XBRL) companies submit their quarterly results
+  in. Pulls out one named number at a time (e.g. "revenue for this quarter").
+- **`financial_results.py`** — downloads each company's quarterly results
+  filing and reads off sales, profit, earnings per share, and (only in the
+  September and March filings — that's when companies are required to
+  disclose it) total equity and borrowings.
+- **`shareholding.py`** — downloads how much of each company its promoters
+  own, filed every quarter. (Pledge % isn't available from a free source
+  yet, so that field stays empty rather than being guessed.)
+- **`fundamentals_sync.py`** — saves the above into the database, and rolls
+  four quarters of results up into one full-year figure per company (only
+  once all four quarters are actually in, so a half-finished year never
+  looks like a complete one).
+- **`metrics.py`** — combines prices and fundamentals into the single
+  "daily metrics" table your queries actually run against: this week's
+  return, 52-week high, P/E, ROE, debt/equity, 3-year growth, promoter %,
+  and so on. Always uses the fundamentals number that was *known* on that
+  date, never one from the future — the same rule a fair backtest needs.
+- **`sync.py`** — the conductor: figures out which days of price data are
+  missing since the last sync and downloads them one at a time (saving as
+  it goes, so a failure partway through doesn't lose anything already
+  fetched); applies any new corporate actions; checks for new quarterly
+  results and shareholding filings; then rebuilds the daily metrics table.
 - **`main.py`** — the web server. Exposes `/engine/health` (is it running?)
   and `/engine/sync` (go fetch the latest data).
 - **`data/`** — small reference files bundled with the code. See

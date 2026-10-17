@@ -36,6 +36,35 @@ class FakeCorporateActionsFetcher:
         return self.actions
 
 
+class FakeFinancialResultsFetcher:
+    def __init__(self, results=None):
+        self.results = results or []
+        self.calls = []
+
+    def fetch(self, from_date, to_date):
+        self.calls.append((from_date, to_date))
+        return self.results
+
+
+class FakeShareholdingFetcher:
+    def __init__(self, records=None):
+        self.records = records or []
+        self.calls = []
+
+    def fetch(self, from_date, to_date):
+        self.calls.append((from_date, to_date))
+        return self.records
+
+
+def _sync(con, calendar, **kwargs):
+    """sync_market_data with no-op fundamentals fetchers by default, so
+    tests that only care about price/corporate-action behaviour don't hit
+    the real NSE endpoints."""
+    kwargs.setdefault("financial_results_fetcher", FakeFinancialResultsFetcher())
+    kwargs.setdefault("shareholding_fetcher", FakeShareholdingFetcher())
+    return sync_market_data(con, calendar, **kwargs)
+
+
 def _calendar(tmp_path):
     return HolidayCalendar(tmp_path / "cache.json", fetch_live=lambda year: [])
 
@@ -50,7 +79,7 @@ def test_sync_saves_each_day_and_advances_last_fetched_date(con, tmp_path):
     fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)], day2: [_row("TCS", day2)]})
     db.set_last_fetched_date(con, date(2026, 10, 11))
 
-    summary = sync_market_data(
+    summary = _sync(
         con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
         today=day2,
     )
@@ -67,7 +96,7 @@ def test_resuming_sync_only_fetches_new_days(con, tmp_path):
     fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)]})
     db.set_last_fetched_date(con, date(2026, 10, 11))
 
-    summary = sync_market_data(
+    summary = _sync(
         con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
         today=day1,
     )
@@ -75,7 +104,7 @@ def test_resuming_sync_only_fetches_new_days(con, tmp_path):
 
     # Calling again with the same "today" should be a no-op: last_fetched_date
     # already covers everything.
-    summary2 = sync_market_data(
+    summary2 = _sync(
         con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
         today=day1,
     )
@@ -92,7 +121,7 @@ def test_missing_file_for_a_recent_day_stops_the_sync_but_keeps_earlier_days(con
     db.set_last_fetched_date(con, date(2026, 10, 11))
 
     with pytest.raises(SyncStopped) as exc_info:
-        sync_market_data(
+        _sync(
             con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
             today=day2,  # day2 is "today" itself -- not settled, so no inferring a holiday
         )
@@ -109,7 +138,7 @@ def test_missing_file_for_an_old_settled_day_is_treated_as_an_inferred_holiday(c
     fetcher = FakePriceFetcher(unavailable_days={old_day})
     db.set_last_fetched_date(con, date(2018, 4, 30))
 
-    summary = sync_market_data(
+    summary = _sync(
         con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
         today=today,
     )
@@ -130,7 +159,7 @@ def test_corporate_actions_are_fetched_for_the_synced_date_range_and_applied(con
     ca_fetcher = FakeCorporateActionsFetcher(actions=[action])
     db.set_last_fetched_date(con, date(2026, 10, 11))
 
-    summary = sync_market_data(
+    summary = _sync(
         con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=ca_fetcher, today=day2,
     )
 
@@ -152,7 +181,7 @@ def test_corporate_actions_failure_does_not_lose_already_saved_prices(con, tmp_p
             raise ConnectionError("NSE unreachable")
 
     db.set_last_fetched_date(con, date(2026, 10, 11))
-    summary = sync_market_data(
+    summary = _sync(
         con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=BrokenCorporateActionsFetcher(),
         today=day1,
     )
@@ -160,3 +189,71 @@ def test_corporate_actions_failure_does_not_lose_already_saved_prices(con, tmp_p
     assert summary.days_fetched == [day1]
     assert summary.corporate_actions_error == "NSE unreachable"
     assert db.get_last_fetched_date(con) == day1
+
+
+def test_fundamentals_are_fetched_and_saved_and_advance_their_own_cursor(con, tmp_path):
+    from engine.financial_results import FinancialResult
+    from engine.shareholding import ShareholdingRecord
+
+    calendar = _calendar(tmp_path)
+    day1 = date(2026, 10, 12)
+    price_fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)]})
+    result = FinancialResult("TCS", date(2026, 9, 30), date(2026, 10, 8), True, 100, 20, 10, 5, 800, 200, 48)
+    share = ShareholdingRecord("TCS", date(2026, 9, 30), date(2026, 10, 8), 71.0, None)
+    fr_fetcher = FakeFinancialResultsFetcher(results=[result])
+    sh_fetcher = FakeShareholdingFetcher(records=[share])
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+    db.set_last_fundamentals_check(con, date(2026, 9, 1))
+
+    summary = sync_market_data(
+        con, calendar, price_fetcher=price_fetcher,
+        corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+        financial_results_fetcher=fr_fetcher, shareholding_fetcher=sh_fetcher,
+        today=day1,
+    )
+
+    assert fr_fetcher.calls == [(date(2026, 9, 1), day1)]
+    assert sh_fetcher.calls == [(date(2026, 9, 1), day1)]
+    assert summary.quarterly_results_fetched == 1
+    assert summary.shareholding_fetched == 1
+    assert db.get_last_fundamentals_check(con) == day1
+    assert con.execute("SELECT promoter_pct FROM shareholding WHERE symbol='TCS'").fetchone() == (71.0,)
+
+
+def test_fundamentals_failure_does_not_lose_already_saved_prices_or_advance_cursor(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    day1 = date(2026, 10, 12)
+    price_fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1)]})
+
+    class BrokenFinancialResultsFetcher:
+        def fetch(self, from_date, to_date):
+            raise ConnectionError("NSE unreachable")
+
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+    db.set_last_fundamentals_check(con, date(2026, 9, 1))
+
+    summary = sync_market_data(
+        con, calendar, price_fetcher=price_fetcher,
+        corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+        financial_results_fetcher=BrokenFinancialResultsFetcher(),
+        shareholding_fetcher=FakeShareholdingFetcher(),
+        today=day1,
+    )
+
+    assert summary.days_fetched == [day1]  # price sync unaffected
+    assert summary.fundamentals_error == "NSE unreachable"
+    assert db.get_last_fundamentals_check(con) == date(2026, 9, 1)  # not advanced, so retried next time
+
+
+def test_daily_metrics_is_rebuilt_after_a_sync(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    day1 = date(2026, 10, 12)
+    price_fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1, close=100.0)]})
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+
+    summary = _sync(con, calendar, price_fetcher=price_fetcher,
+                     corporate_actions_fetcher=FakeCorporateActionsFetcher(), today=day1)
+
+    assert summary.daily_metrics_rows == 1
+    row = con.execute("SELECT close FROM daily_metrics WHERE symbol='TCS'").fetchone()
+    assert row == (100.0,)

@@ -9,7 +9,11 @@ import duckdb
 from . import db
 from .bhavcopy import BhavcopyFetcher, BhavcopyUnavailable, NSEBhavcopyFetcher
 from .corporate_actions import CorporateActionsFetcher, NSECorporateActionsFetcher, apply_adjustments
+from .financial_results import FinancialResultsFetcher, NSEFinancialResultsFetcher
+from .fundamentals_sync import rebuild_annual_financials, save_financial_results, save_shareholding
 from .holidays import HolidayCalendar
+from .metrics import rebuild_daily_metrics
+from .shareholding import NSEShareholdingFetcher, ShareholdingFetcher
 
 # A date older than this many calendar days is "settled" -- NSE has
 # definitely finished publishing it, so a missing file means the date was
@@ -38,6 +42,11 @@ class SyncSummary:
     new_stocks: set[str] = field(default_factory=set)
     corporate_actions_applied: int = 0
     corporate_actions_error: str | None = None
+    quarterly_results_fetched: int = 0
+    shareholding_fetched: int = 0
+    annual_financials_rows: int = 0
+    daily_metrics_rows: int = 0
+    fundamentals_error: str | None = None
 
     def as_message(self) -> str:
         parts = [f"Fetched {len(self.days_fetched)} day(s)"]
@@ -47,6 +56,12 @@ class SyncSummary:
             parts.append(f"corporate actions not checked ({self.corporate_actions_error})")
         if self.days_inferred_holiday:
             parts.append(f"{len(self.days_inferred_holiday)} inferred holiday(s)")
+        if self.quarterly_results_fetched or self.shareholding_fetched:
+            parts.append(
+                f"{self.quarterly_results_fetched} new results, {self.shareholding_fetched} shareholding filings"
+            )
+        if self.fundamentals_error:
+            parts.append(f"fundamentals not checked ({self.fundamentals_error})")
         if self.days_fetched:
             parts.append(f"data as of {self.days_fetched[-1]}")
         return ", ".join(parts) + "."
@@ -70,11 +85,15 @@ def sync_market_data(
     calendar: HolidayCalendar,
     price_fetcher: BhavcopyFetcher | None = None,
     corporate_actions_fetcher: CorporateActionsFetcher | None = None,
+    financial_results_fetcher: FinancialResultsFetcher | None = None,
+    shareholding_fetcher: ShareholdingFetcher | None = None,
     today: date | None = None,
     first_sync_years_back: int = 10,
 ) -> SyncSummary:
     price_fetcher = price_fetcher or NSEBhavcopyFetcher()
     corporate_actions_fetcher = corporate_actions_fetcher or NSECorporateActionsFetcher()
+    financial_results_fetcher = financial_results_fetcher or NSEFinancialResultsFetcher()
+    shareholding_fetcher = shareholding_fetcher or NSEShareholdingFetcher()
     today = today or date.today()
     summary = SyncSummary()
 
@@ -124,5 +143,30 @@ def sync_market_data(
             # Prices for this run are already saved; a corporate-actions
             # hiccup shouldn't throw that away. It's retried on the next sync.
             summary.corporate_actions_error = str(e)
+
+    # Fundamentals run on their own clock (filings trickle in year-round,
+    # independent of which price days were just fetched), so this isn't
+    # gated on summary.days_fetched -- it always checks for anything new
+    # since the last fundamentals check.
+    last_fundamentals_check = db.get_last_fundamentals_check(con)
+    fundamentals_start = last_fundamentals_check or (today - timedelta(days=365 * first_sync_years_back))
+    try:
+        results = financial_results_fetcher.fetch(fundamentals_start, today)
+        save_financial_results(con, results)
+        summary.quarterly_results_fetched = len(results)
+
+        shareholding_records = shareholding_fetcher.fetch(fundamentals_start, today)
+        save_shareholding(con, shareholding_records)
+        summary.shareholding_fetched = len(shareholding_records)
+
+        db.set_last_fundamentals_check(con, today)
+        summary.annual_financials_rows = rebuild_annual_financials(con)
+    except Exception as e:
+        # Same principle as corporate actions: don't lose the price sync
+        # over a fundamentals hiccup. last_fundamentals_check is only
+        # advanced on success, so nothing in this window is skipped next time.
+        summary.fundamentals_error = str(e)
+
+    summary.daily_metrics_rows = rebuild_daily_metrics(con)
 
     return summary

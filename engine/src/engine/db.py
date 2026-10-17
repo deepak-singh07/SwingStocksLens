@@ -4,8 +4,14 @@ from pathlib import Path
 
 import duckdb
 
-# Only the tables Phase 1 (price data) needs. Fundamentals, signals, picks
-# etc. are added in later phases per the HLD's "Where data lives" section.
+# Phase 1 (price data) + Phase 2 (fundamentals) tables. Signals, picks etc.
+# are added in later phases per the HLD's "Where data lives" section.
+#
+# quarterly_results and shareholding carry a few extra columns beyond the
+# HLD's listed "main columns" (equity, borrowings, shares_outstanding) --
+# the HLD itself only promises those lists aren't exhaustive. They're kept
+# here, rather than in a separate table, because NSE's filings report them
+# at the same time as the P&L figures, and daily_metrics needs them.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS stocks (
     symbol VARCHAR PRIMARY KEY,
@@ -46,10 +52,67 @@ CREATE TABLE IF NOT EXISTS corporate_actions (
     PRIMARY KEY (symbol, ex_date, type)
 );
 
+CREATE TABLE IF NOT EXISTS quarterly_results (
+    symbol VARCHAR NOT NULL,
+    quarter_end DATE NOT NULL,
+    announced_date DATE NOT NULL,
+    consolidated BOOLEAN NOT NULL,
+    sales DOUBLE,
+    operating_profit DOUBLE,
+    net_profit DOUBLE,
+    eps DOUBLE,
+    equity DOUBLE,
+    borrowings DOUBLE,
+    shares_outstanding BIGINT,
+    PRIMARY KEY (symbol, quarter_end)
+);
+
+CREATE TABLE IF NOT EXISTS annual_financials (
+    symbol VARCHAR NOT NULL,
+    fiscal_year INTEGER NOT NULL,  -- the calendar year the fiscal year ends in (e.g. 2026 for Apr'25-Mar'26)
+    effective_date DATE NOT NULL,  -- the Q4 filing's announced_date; when this row becomes usable without peeking
+    sales DOUBLE,
+    operating_profit DOUBLE,
+    net_profit DOUBLE,
+    equity DOUBLE,
+    borrowings DOUBLE,
+    PRIMARY KEY (symbol, fiscal_year)
+);
+
+CREATE TABLE IF NOT EXISTS shareholding (
+    symbol VARCHAR NOT NULL,
+    quarter_end DATE NOT NULL,
+    filed_date DATE NOT NULL,
+    promoter_pct DOUBLE,
+    pledged_pct DOUBLE,  -- not fetched yet (no free source found) -- always NULL for now
+    PRIMARY KEY (symbol, quarter_end)
+);
+
+CREATE TABLE IF NOT EXISTS daily_metrics (
+    symbol VARCHAR NOT NULL,
+    date DATE NOT NULL,
+    close DOUBLE,
+    high_all_time DOUBLE,
+    down_from_52w_high_pct DOUBLE,
+    market_cap_cr DOUBLE,
+    debt_to_equity DOUBLE,
+    roce_pct DOUBLE,
+    roe_pct DOUBLE,
+    sales_cagr_3y_pct DOUBLE,
+    profit_cagr_3y_pct DOUBLE,
+    pe DOUBLE,
+    promoter_pct DOUBLE,
+    vol_avg_1w DOUBLE,
+    vol_avg_1y DOUBLE,
+    return_1w_pct DOUBLE,
+    PRIMARY KEY (symbol, date)
+);
+
 CREATE TABLE IF NOT EXISTS sync_state (
     id INTEGER PRIMARY KEY DEFAULT 1,
     last_fetched_date DATE,
-    last_sync_time TIMESTAMP
+    last_sync_time TIMESTAMP,
+    last_fundamentals_check DATE
 );
 """
 
@@ -60,8 +123,8 @@ def connect(path: Path, read_only: bool = False) -> duckdb.DuckDBPyConnection:
     if not read_only:
         con.execute(SCHEMA)
         con.execute(
-            "INSERT INTO sync_state (id, last_fetched_date, last_sync_time) "
-            "VALUES (1, NULL, NULL) "
+            "INSERT INTO sync_state (id, last_fetched_date, last_sync_time, last_fundamentals_check) "
+            "VALUES (1, NULL, NULL, NULL) "
             "ON CONFLICT (id) DO NOTHING"
         )
     return con
@@ -77,3 +140,12 @@ def set_last_fetched_date(con: duckdb.DuckDBPyConnection, day) -> None:
         "UPDATE sync_state SET last_fetched_date = ?, last_sync_time = now() WHERE id = 1",
         [day],
     )
+
+
+def get_last_fundamentals_check(con: duckdb.DuckDBPyConnection):
+    row = con.execute("SELECT last_fundamentals_check FROM sync_state WHERE id = 1").fetchone()
+    return row[0] if row else None
+
+
+def set_last_fundamentals_check(con: duckdb.DuckDBPyConnection, day) -> None:
+    con.execute("UPDATE sync_state SET last_fundamentals_check = ? WHERE id = 1", [day])

@@ -22,5 +22,26 @@ does — the Phase 1 write-up has the manual check that was run instead.)
   that applying the same adjustment twice doesn't double-adjust anything.
 - **`test_sync.py`** — checks the full day-by-day sync process: it saves
   progress as it goes, resumes correctly next time, stops and reports a
-  clear message if a recent day's file is missing, and doesn't lose
-  already-fetched data if a later step (like corporate actions) fails.
+  clear message if a recent day's file is missing, fetches fundamentals on
+  their own schedule, rebuilds the daily metrics table afterwards, and
+  doesn't lose already-fetched data if a later step (corporate actions or
+  fundamentals) fails.
+- **`test_xbrl.py`** — checks the generic filing-number reader pulls out
+  the right value for the right reporting period, and doesn't choke on a
+  field that isn't a number or isn't present at all.
+- **`test_financial_results.py`** — checks quarterly results are read
+  correctly, including the real-world messiness: different companies tag
+  the same number differently, and most quarters simply don't include a
+  balance sheet (see `src/engine/README.md`).
+- **`test_shareholding.py`** — checks NSE's "no value" placeholder ("-")
+  and missing fields are treated as unknown, not as zero.
+- **`test_fundamentals_sync.py`** — checks saving results twice updates
+  the existing row instead of duplicating it, and that rolling quarters up
+  into a full year only happens when all 4 quarters are actually present
+  and complete — a year is never silently understated or faked as whole.
+- **`test_metrics.py`** — the most important one: checks that every
+  computed number (P/E, ROE, promoter %, etc.) only ever reflects what was
+  actually known on that date, switching to a new value exactly on the day
+  it was announced/filed — never a day earlier. Also checks share counts
+  and ratios correctly carry forward between the infrequent filings that
+  update them.
