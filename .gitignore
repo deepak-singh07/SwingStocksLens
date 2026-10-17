@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+*.duckdb
+*.duckdb.wal
+chroma/
+target/
+node_modules/
+dist/
+build/
+*.log
