@@ -1,0 +1,52 @@
+# Your Screener-style queries, kept out of the code per the HLD: "Changing
+# a query means editing this file; the version is saved with every run, so
+# old results stay explainable." Field names must match FieldCatalog.
+queries:
+  - mode: swing
+    name: M1
+    version: 1
+    description: Near all-time high
+    text: >
+      Current price > 0.95 * High price all time
+      AND Market Capitalization > 10000
+      AND Debt to equity < 1
+      AND Return on capital employed > 10
+      AND Return on equity > 10
+
+  - mode: swing
+    name: M2
+    version: 1
+    description: High growth, strong fundamentals
+    text: >
+      Sales growth 3Years > 20
+      AND Profit growth 3Years > 20
+      AND Return on capital employed > 20
+      AND Return on equity > 20
+      AND Debt to equity < 1
+      AND Price to Earning > 10
+      AND Market Capitalization > 5000
+      AND Promoter holding > 50
+
+  - mode: swing
+    name: M3
+    version: 1
+    description: Volume spike, positive week
+    text: >
+      Volume 1week average > 5 * Volume 1year average
+      AND Return over 1week > 5
+      AND Market Capitalization > 500
+
+  - mode: recovery
+    name: R1
+    version: 1
+    description: Strong stocks under correction
+    text: >
+      Down from 52w high > 20
+      AND Sales growth 3Years > 20
+      AND Profit growth 3Years > 20
+      AND Return on capital employed > 20
+      AND Return on equity > 20
+      AND Debt to equity < 1
+      AND Price to Earning > 5
+      AND Market Capitalization > 1000
+      AND Promoter holding > 50

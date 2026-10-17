@@ -14,8 +14,10 @@ numbers, never an invented claim.
   rules for scoring and checking picks.
 - **`engine/`** — the Python service that downloads market data and (soon)
   runs the AI research. See `engine/README.md`.
+- **`api/`** — the Spring Boot (Java) service that owns your stock-picking
+  queries and will serve the browser. See `api/README.md`.
 - **`.gitignore`** — files Git should never track (downloaded data,
   virtual environments, caches, secrets).
 
-The Spring Boot (Java) and React (frontend) services described in the two
-plan documents haven't been started yet — `engine/` is the only code so far.
+The React (frontend) service described in the two plan documents hasn't
+been started yet.
