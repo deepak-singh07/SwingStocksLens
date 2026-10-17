@@ -12,6 +12,9 @@ numbers, never an invented claim.
 - **`Query-Driven Stock Research Agent — HLD.md`** — how the pieces work
   together: the three services, the database tables, the APIs, and the exact
   rules for scoring and checking picks.
+- **`Challenges Faced.md`** — what turned out harder than expected while
+  building each phase, and what the Plan/HLD describe that isn't fully
+  working yet, with the honest reason why.
 - **`engine/`** — the Python service that downloads market data and (soon)
   runs the AI research. See `engine/README.md`.
 - **`api/`** — the Spring Boot (Java) service that owns your stock-picking
