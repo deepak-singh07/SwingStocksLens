@@ -45,3 +45,28 @@ does — the Phase 1 write-up has the manual check that was run instead.)
   it was announced/filed — never a day earlier. Also checks share counts
   and ratios correctly carry forward between the infrequent filings that
   update them.
+- **`test_features.py`** — checks the per-stock measurements: blank (not
+  guessed) when history is too short, correct returns and distance from
+  highs, breakout volume that excludes today from its own average, and
+  earnings/promoter figures that only use filings already announced.
+- **`test_signals.py`** — checks each yes/no flag fires only when every
+  input it needs is present and past its threshold.
+- **`test_graph.py`** — checks sector themes, peer order-win spillover (and
+  that a stock's own or stale news isn't counted as a peer's), and
+  event-near-move-start.
+- **`test_announcements.py`** — checks announcements are split into chunks
+  with stable ids, re-ingesting the same day doesn't duplicate, and lookups
+  by stock/date/meaning work (using a fake text-embedder so no model is
+  downloaded).
+- **`test_research_prep.py`** — checks the bundled research output end to
+  end, sector saving, and that sync fetches sectors/announcements only when
+  given the fetchers, resumes from the last check, and reports (doesn't
+  die on) a failed announcement fetch.
+- **`test_outcomes.py`** — checks the win/loss/time-out rules: target and
+  stop hits, same-day touch counted as a loss, gap-down fills, time-out
+  return, and open vs no-data when the window is cut short.
+- **`test_backtest.py`** — checks one replay date per week with room for the
+  full window, the ranking score, that picks / shortlist / universe are all
+  labelled, that costs come off decided picks, and that the report only
+  counts decided picks.
+

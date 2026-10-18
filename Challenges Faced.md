@@ -143,3 +143,96 @@ out at the time it was made.
   yet has a full year of results on file, and the queries correctly treat
   "we don't know yet" as "doesn't pass," the same way Screener would. This
   resolves naturally as more history gets backfilled.
+
+## Phase 4: Features, signals, graph
+
+**Challenges faced**
+
+- **Corrupted installed packages, from the earlier full disk.** After adding
+  ChromaDB, two unrelated libraries (`rich`, `pypika`) failed to load
+  because their installed files had been written as null bytes -- the same
+  low-disk-space trouble as Phase 3. Reinstalling them without the cache
+  fixed it; worth knowing if odd import errors reappear when space is low.
+- **ChromaDB refuses big batches.** A single week-by-week fetch of
+  announcements produced ~6,000 chunks and ChromaDB rejected the one big
+  save (limit ~5,400). Found by running against real data, not by tests;
+  saves are now done in batches of 2,000.
+- **Avoided PyTorch.** The Plan names `sentence-transformers` for
+  embeddings. That pulls in gigabytes of PyTorch on a nearly-full disk, so
+  ChromaDB's built-in version of the *same* model (all-MiniLM-L6-v2) is used
+  instead. Same model, same behaviour, much smaller install.
+
+**Not (yet) achievable compared to the Plan**
+
+- **Most measurements are blank right now.** Only ~3 weeks of prices are
+  loaded, so on real data a stock has about 7 of its 46 measurements filled
+  in; the 200-day average, 3/6/12-month returns, "weeks in base" and the
+  5-year P/E median all need far more history. The code is tested on
+  synthetic long histories; it fills in as the price history is backfilled.
+  Consequently the breakout, below-200-day and similar flags can't fire yet.
+- **Nothing is compared with the Nifty.** Index prices still aren't fetched
+  (Phase 1 deferral), so "return vs Nifty", "Nifty above its 200-day" and
+  the market-wide-drawdown flag are blank/off. Market breadth (% of stocks
+  above their 50-day average) is blank until enough stocks have 50 days.
+- **Sectors cover only ~120 stocks.** The only free structured source is
+  NSE's sector-index member lists. Everything else has no sector, so it
+  can't join a theme, have peers, or trigger sector-relative flags. No free
+  source for business groups (Tata, Adani...) was found, so that part of the
+  graph is empty.
+- **Announcements are NSE's one-line summaries, not the PDFs.** The Plan
+  mentions PyMuPDF to read announcement PDFs; for now only the short summary
+  NSE publishes alongside each filing is stored. Only the last 90 days are
+  fetched on a first sync, not years.
+- **Announcement ids can shift if a day is re-fetched partially.** Chunk
+  numbers (`...:2026-10-03:1`) are assigned in NSE order over the full day;
+  fetches are whole-day so this is stable in practice, but it has not been
+  stress-tested.
+- **No "pledged %" and no surveillance (ASM/GSM) list**, for the same
+  reasons as Phases 2 and 3, so `PROMOTER_SELLING_OR_PLEDGE` reacts to
+  selling only.
+- **Seasonality needs years of history** (it requires at least 3 prior
+  years), so it is blank for now.
+- **The pre-score / cut-to-25 step (HLD Step D) and "similar past cases"
+  retrieval (Step E, `cases` collection) are not built.** They belong with
+  the backtest and feedback phases, once there are outcomes to score.
+- **Spring Boot doesn't call `/engine/prepare` yet**, and the "each
+  shortlisted stock has its full feature table" exit check is met only in
+  structure, not yet in filled-in values, for the reasons above.
+
+## Phase 5: Backtest
+
+**Challenges faced**
+
+- **The queries live in Java, the backtest in Python.** Re-implementing the
+  query language in Python would create a second copy that could drift from
+  `queries.yaml`. Instead the backtest asks the running Spring Boot service
+  for each past week's shortlist (its existing `asOf` option), so there is
+  one source of truth for what a query means.
+- **Not tuning on the test years.** The ranking weights are fixed constants
+  chosen before seeing any results, and the report breaks results down by
+  year so a one-year fluke is visible. A proper tune-then-test rolling split
+  only makes sense once there are tunable parameters and years of data.
+
+**Not (yet) achievable compared to the Plan**
+
+- **No real backtest result exists yet.** The machine holds ~3 weeks of
+  prices; the Plan's 5-year replay needs the 10-year first sync (an hour or
+  more, plus disk space the laptop is short of) and the fundamentals
+  backfill. The code is tested on made-up price histories only. The "metrics
+  table for both modes" exit criterion is therefore **not met** -- there is
+  nothing honest to write up yet.
+- **Without years of fundamentals, the queries will return almost nothing
+  in the early replay weeks**, so early dates will contribute few or no
+  picks. This is expected, not a bug (see Phase 3).
+- **"Does it work in bull vs bear markets" can't be answered yet:** it needs
+  Nifty prices, still not fetched. Rows are labelled "unknown" until then.
+- **Similar past cases aren't part of the ranking** (none exist yet), so the
+  backtest tests features + signals + multi-query hits only.
+- **Optimistic simplifications, stated in the report:** entry is the close
+  on the day the signal is seen (the HLD's rule, but not tradable in
+  practice); costs are an assumed 0.25% round trip; stops fill at the stop
+  price unless the day opens below it.
+- **The "all stocks" baseline is a seeded random sample of 100 per date**,
+  not every stock, to keep the run time sensible.
+- **Judge score vs outcome** needs the LLM pipeline (Phase 6).
+

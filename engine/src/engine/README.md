@@ -49,7 +49,41 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   it goes, so a failure partway through doesn't lose anything already
   fetched); applies any new corporate actions; checks for new quarterly
   results and shareholding filings; then rebuilds the daily metrics table.
+- **`sectors.py`** — fills in each stock's sector from NSE's sector-index
+  lists (Auto, Banks, IT, Pharma...). Covers only the few hundred larger
+  stocks those lists contain; the rest stay blank.
+- **`features.py`** — the ~46 named measurements per stock (trend, strength,
+  breakout volume, delivery, latest-quarter earnings growth, promoter change,
+  P/E vs its own history, seasonality, market backdrop). Each has an id like
+  `M:TATAMOTORS:return_1w_pct`. A measurement without enough history behind
+  it is blank, never guessed.
+- **`signals.py`** — the Plan's yes/no flags (near all-time high, breakout,
+  earnings acceleration, promoter selling...). A flag only fires on measured
+  numbers; if any input is blank it stays off.
+- **`graph.py`** — the per-run map of stocks, sectors and announcements:
+  groups shortlisted stocks of one sector into a theme, and finds peers'
+  recent order wins/results and events near when a stock's move began.
+- **`announcements.py`** — downloads NSE's market-wide announcements, splits
+  them into short chunks (ids like `E:TATAMOTORS:2026-10-03:1`) and stores
+  them in ChromaDB so they can be looked up by stock or by meaning.
+- **`research_prep.py`** — bundles all of the above for a shortlist: numbers,
+  signals, latest announcements, peer events and sector themes. This is what
+  the later AI step reads.
+- **`outcomes.py`** — the HLD's "win / loss / time-out" rules for one pick
+  (+10% target, -5% stop, a same-day touch counts as a loss, a gap below the
+  stop is filled at the open). One function, shared by the backtest and the
+  later Check Past Picks button so both judge identically.
+- **`ranking.py`** — the code-only score used to pick the top 10 from a
+  shortlist (multi-query hits, signals, recent strength). Its weights are
+  fixed in advance, not tuned on backtest results.
+- **`backtest.py`** — replays every week over past data: asks the Spring Boot
+  service for that date's shortlist (so it uses your real `queries.yaml`),
+  takes the top 10, and labels picks, the whole shortlist, and a random
+  sample of all stocks. Writes a results table and a plain-language report to
+  `data/backtest/`. Run with `uv run python -m engine.backtest`.
 - **`main.py`** — the web server. Exposes `/engine/health` (is it running?)
-  and `/engine/sync` (go fetch the latest data).
+  `/engine/sync` (go fetch the latest data, now including sectors and
+  announcements) and `/engine/prepare` (numbers, signals and evidence for a
+  shortlist).
 - **`data/`** — small reference files bundled with the code. See
   `data/README.md`.
