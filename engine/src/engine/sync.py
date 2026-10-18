@@ -7,12 +7,14 @@ from datetime import date, timedelta
 import duckdb
 
 from . import db
+from .announcements import AnnouncementFetcher, EvidenceStore, sync_announcements
 from .bhavcopy import BhavcopyFetcher, BhavcopyUnavailable, NSEBhavcopyFetcher
 from .corporate_actions import CorporateActionsFetcher, NSECorporateActionsFetcher, apply_adjustments
 from .financial_results import FinancialResultsFetcher, NSEFinancialResultsFetcher
 from .fundamentals_sync import rebuild_annual_financials, save_financial_results, save_shareholding
 from .holidays import HolidayCalendar
 from .metrics import rebuild_daily_metrics
+from .sectors import SectorFetcher, save_sectors
 from .shareholding import NSEShareholdingFetcher, ShareholdingFetcher
 
 # A date older than this many calendar days is "settled" -- NSE has
@@ -47,6 +49,10 @@ class SyncSummary:
     annual_financials_rows: int = 0
     daily_metrics_rows: int = 0
     fundamentals_error: str | None = None
+    sectors_assigned: int = 0
+    sectors_error: str | None = None
+    announcement_chunks: int = 0
+    announcements_error: str | None = None
 
     def as_message(self) -> str:
         parts = [f"Fetched {len(self.days_fetched)} day(s)"]
@@ -62,6 +68,12 @@ class SyncSummary:
             )
         if self.fundamentals_error:
             parts.append(f"fundamentals not checked ({self.fundamentals_error})")
+        if self.sectors_error:
+            parts.append(f"sectors not updated ({self.sectors_error})")
+        if self.announcement_chunks:
+            parts.append(f"{self.announcement_chunks} announcement chunks")
+        if self.announcements_error:
+            parts.append(f"announcements not fetched ({self.announcements_error})")
         if self.days_fetched:
             parts.append(f"data as of {self.days_fetched[-1]}")
         return ", ".join(parts) + "."
@@ -89,6 +101,10 @@ def sync_market_data(
     shareholding_fetcher: ShareholdingFetcher | None = None,
     today: date | None = None,
     first_sync_years_back: int = 10,
+    sector_fetcher: SectorFetcher | None = None,
+    announcement_fetcher: AnnouncementFetcher | None = None,
+    evidence_store: EvidenceStore | None = None,
+    announcements_days_back: int = 90,
 ) -> SyncSummary:
     price_fetcher = price_fetcher or NSEBhavcopyFetcher()
     corporate_actions_fetcher = corporate_actions_fetcher or NSECorporateActionsFetcher()
@@ -166,6 +182,24 @@ def sync_market_data(
         # over a fundamentals hiccup. last_fundamentals_check is only
         # advanced on success, so nothing in this window is skipped next time.
         summary.fundamentals_error = str(e)
+
+    # Phase 4 inputs. Opt-in (None = skipped) so a sync that doesn't pass
+    # them -- notably every pre-Phase-4 test -- never touches the network
+    # or ChromaDB. Like the steps above, a failure here is reported, not fatal.
+    if sector_fetcher is not None:
+        try:
+            summary.sectors_assigned = save_sectors(con, sector_fetcher.fetch())
+        except Exception as e:
+            summary.sectors_error = str(e)
+
+    if announcement_fetcher is not None and evidence_store is not None:
+        last_check = db.get_last_announcements_check(con)
+        ann_start = last_check or (today - timedelta(days=announcements_days_back))
+        try:
+            summary.announcement_chunks = sync_announcements(evidence_store, announcement_fetcher, ann_start, today)
+            db.set_last_announcements_check(con, today)
+        except Exception as e:
+            summary.announcements_error = str(e)
 
     summary.daily_metrics_rows = rebuild_daily_metrics(con)
 

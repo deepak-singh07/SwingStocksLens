@@ -11,11 +11,17 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     duckdb_path: Path | None = None
     holiday_cache_path: Path | None = None
+    chroma_path: Path | None = None
     first_sync_years_back: int = 10
+    # Announcements are fetched market-wide, a week per request; ten years
+    # of them is not a sensible first sync, so only recent ones are kept.
+    announcements_days_back: int = 90
 
     def model_post_init(self, __context) -> None:
         if self.duckdb_path is None:
             self.duckdb_path = self.data_dir / "market.duckdb"
+        if self.chroma_path is None:
+            self.chroma_path = self.data_dir / "chroma"
         if self.holiday_cache_path is None:
             self.holiday_cache_path = self.data_dir / "nse_holidays_cache.json"
 

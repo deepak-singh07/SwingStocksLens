@@ -116,12 +116,20 @@ CREATE TABLE IF NOT EXISTS sync_state (
 );
 """
 
+# sync_state predates these columns; CREATE TABLE IF NOT EXISTS won't add
+# them to an existing database file, so they're added separately.
+_MIGRATIONS = [
+    "ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS last_announcements_check DATE",
+]
+
 
 def connect(path: Path, read_only: bool = False) -> duckdb.DuckDBPyConnection:
     path.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(path), read_only=read_only)
     if not read_only:
         con.execute(SCHEMA)
+        for statement in _MIGRATIONS:
+            con.execute(statement)
         con.execute(
             "INSERT INTO sync_state (id, last_fetched_date, last_sync_time, last_fundamentals_check) "
             "VALUES (1, NULL, NULL, NULL) "
@@ -149,3 +157,12 @@ def get_last_fundamentals_check(con: duckdb.DuckDBPyConnection):
 
 def set_last_fundamentals_check(con: duckdb.DuckDBPyConnection, day) -> None:
     con.execute("UPDATE sync_state SET last_fundamentals_check = ? WHERE id = 1", [day])
+
+
+def get_last_announcements_check(con: duckdb.DuckDBPyConnection):
+    row = con.execute("SELECT last_announcements_check FROM sync_state WHERE id = 1").fetchone()
+    return row[0] if row else None
+
+
+def set_last_announcements_check(con: duckdb.DuckDBPyConnection, day) -> None:
+    con.execute("UPDATE sync_state SET last_announcements_check = ? WHERE id = 1", [day])
