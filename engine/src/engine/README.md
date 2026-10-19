@@ -81,9 +81,28 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   takes the top 10, and labels picks, the whole shortlist, and a random
   sample of all stocks. Writes a results table and a plain-language report to
   `data/backtest/`. Run with `uv run python -m engine.backtest`.
+- **`llm/`** — everything that talks to a model. `config/llm.yaml` says which
+  provider and model answers each step (Gemini, Groq, Mistral, Ollama, free
+  tiers) and what to fall back to; nothing is hard-coded. `router.py` walks
+  the chain: a timeout or server error is retried with 2s/4s waits, a rate
+  limit moves on at once, a rejected key disables that provider until
+  restart, and a provider with no key (or Ollama not running) is skipped.
+  A note that fails halfway through streaming is thrown away and the next
+  provider starts over. `mode` can be `live`, `offline` (Ollama only) or
+  `mock` (fixed text from `tests/fixtures/llm/`, no network); the `LLM_MODE`
+  environment variable overrides it. Keys go in `engine/.env` (see
+  `.env.example`) and are never logged.
+- **`pipeline.py`** — the research steps (N1 summary, N2 rank, N3 write-up,
+  N4 judge, one rewrite of weak notes, then save), wired together with
+  LangGraph. Code cuts the shortlist to 25 first, sets entry/target/stop
+  prices itself, checks that every claim cites a number or announcement that
+  really exists, and lists every fired signal whether or not the model
+  mentioned it.
 - **`main.py`** — the web server. Exposes `/engine/health` (is it running?)
   `/engine/sync` (go fetch the latest data, now including sectors and
   announcements) and `/engine/prepare` (numbers, signals and evidence for a
-  shortlist).
+  shortlist) and `/engine/research` (runs the research pipeline and streams
+  progress live). `/engine/health` also reports the LLM mode and whether each
+  provider is enabled, disabled (no key), or disabled (auth failed).
 - **`data/`** — small reference files bundled with the code. See
   `data/README.md`.

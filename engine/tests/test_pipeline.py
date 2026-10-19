@@ -1,0 +1,206 @@
+import re
+from datetime import date, timedelta
+
+import pytest
+
+from engine.announcements import AnnouncementRecord, EvidenceStore
+from engine.llm import AllProvidersFailed, Attempt, LLMResult
+from engine.pipeline import (
+    PASS_SCORE, check_grounding, fit_to_budget, plan_levels, run_research, score_from_parts,
+)
+
+from test_announcements import FakeEmbedding
+
+START = date(2026, 3, 1)
+
+
+# ---------- pure helpers ----------
+
+
+def test_fit_to_budget_drops_lowest_ranked_first_and_reports_how_many():
+    items = ["a" * 300, "b" * 300, "c" * 300]
+    kept, dropped = fit_to_budget(items, lambda xs: "".join(xs), budget=150)
+    assert kept == ["a" * 300] and dropped == 2  # always keeps at least one
+    kept, dropped = fit_to_budget(items, lambda xs: "".join(xs), budget=10_000)
+    assert kept == items and dropped == 0
+
+
+def test_grounding_accepts_real_ids_and_flags_made_up_ones():
+    valid = {"M:AAA:pe", "E:AAA:2026-03-01:1"}
+    ok = check_grounding("## Why\nThe P/E is low against peers in this sector today. [M:AAA:pe]", valid)
+    assert ok.ok and ok.cited == ["M:AAA:pe"] and ok.uncited_sentences == 0
+    bad = check_grounding("The company won a large new order recently. [E:AAA:2099-01-01:9]", valid)
+    assert not bad.ok and bad.invalid == ["E:AAA:2099-01-01:9"]
+
+
+def test_grounding_fails_with_no_citations_and_counts_uncited_sentences():
+    g = check_grounding("The stock looks strong and could rise a lot soon.", {"M:AAA:pe"})
+    assert not g.ok and g.uncited_sentences == 1
+
+
+def test_score_clamps_parts_and_zeroes_evidence_when_grounding_fails():
+    good = check_grounding("A claim made with some words here. [M:AAA:pe]", {"M:AAA:pe"})
+    total, parts = score_from_parts({"evidence": 99, "logic": 25, "plan": 20, "check": 10, "risks": 10}, good)
+    assert parts["evidence"] == 35 and total == 100
+    bad = check_grounding("A claim made with some words here. [M:AAA:nope]", {"M:AAA:pe"})
+    total, parts = score_from_parts({"evidence": 35, "logic": 25, "plan": 20, "check": 10, "risks": 10}, bad)
+    assert parts["evidence"] == 0 and total == 65
+
+
+def test_plan_levels_come_from_code():
+    assert plan_levels(200.0, "swing") == {"entry": 200.0, "target": 220.0, "stop": 190.0, "window_days": 20}
+    assert plan_levels(100.0, "recovery")["window_days"] == 60
+
+
+# ---------- full pipeline with a fake model ----------
+
+
+def _used(step, provider="gemini"):
+    reason = [Attempt("gemini", "gemini-flash-latest", "rate_limit")] if provider == "mistral" else []
+    return LLMResult("", provider, f"{provider}-model", attempts=reason + [Attempt(provider, f"{provider}-model", "ok")])
+
+
+class FakeLLM:
+    """Scripted stand-in for Claude. `notes` maps symbol -> list of drafts
+    (one per attempt); `declined` raises LLMRefused for those symbols."""
+
+    def __init__(self, notes, rank=None, declined=(), judge=None):
+        self.notes, self.rank, self.declined = notes, rank, set(declined)
+        self.judge = judge or (lambda symbol, text: dict(evidence=35, logic=25, plan=20, check=10, risks=10))
+        self.write_calls: dict[str, list[str]] = {}
+        self.models: list[str] = []
+
+    def complete_json(self, *, step, system, user, schema):
+        self.models.append(step)
+        if "summaries" in schema["properties"]:
+            symbols = re.findall(r"^## (\w+)", user, re.M)
+            return {"summaries": [{"symbol": s, "lines": ["a", "b", "c"]} for s in symbols]}, _used(step)
+        if "picks" in schema["properties"]:
+            symbols = re.findall(r"^(\w+): ", user, re.M)
+            order = self.rank if self.rank is not None else symbols
+            return {"picks": [{"symbol": s, "reason": f"{s} looks good"} for s in order]}, _used(step)
+        blocks = re.findall(r"### (\w+)\nNOTE:\n(.*?)\n\nCODE CHECK", user, re.S)
+        return {"verdicts": [{"symbol": s, **self.judge(s, t), "unsupported": []} for s, t in blocks]}, _used(step)
+
+    def stream_text(self, *, step, system, user, on_text):
+        self.models.append(step)
+        symbol = re.search(r"^## (\w+)", user, re.M).group(1)
+        if symbol in self.declined:
+            raise AllProvidersFailed(step, [Attempt("gemini", "m", "rate_limit")])
+        self.write_calls.setdefault(symbol, []).append(user)
+        drafts = self.notes[symbol]
+        text = drafts[min(len(self.write_calls[symbol]) - 1, len(drafts) - 1)]
+        for piece in text.split(" "):
+            on_text(piece + " ")
+        return text, _used(step, "mistral" if symbol == "BBB" else "gemini")
+
+
+def _seed(con, symbol, closes, sector=None):
+    con.execute("INSERT INTO stocks (symbol, sector) VALUES (?, ?) ON CONFLICT DO NOTHING", [symbol, sector])
+    con.executemany(
+        "INSERT INTO daily_prices (symbol, date, open, high, low, close, volume) VALUES (?,?,?,?,?,?,?)",
+        [[symbol, START + timedelta(days=i), c, c, c, c, 1000] for i, c in enumerate(closes)],
+    )
+
+
+@pytest.fixture
+def world(con, tmp_path):
+    closes = [100.0] * 25 + [110.0]
+    for s, sector in (("AAA", "IT"), ("BBB", "IT"), ("CCC", None)):
+        _seed(con, s, closes, sector)
+    store = EvidenceStore(tmp_path / "chroma", embedding_function=FakeEmbedding())
+    as_of = START + timedelta(days=25)
+    store.add([AnnouncementRecord("1", "AAA", as_of, "Financial Results", "Profit rose sharply.", None)])
+    return con, store, as_of
+
+
+def _good(symbol):
+    return f"## Why it could move 10-20%\nPrice closed well above its recent range this week. [M:{symbol}:close]\n"
+
+
+def test_end_to_end_ranks_writes_judges_and_adds_code_levels(world):
+    con, store, as_of = world
+    llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")}, rank=["BBB", "FAKE", "AAA", "BBB"])
+    events = []
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 2, "BBB": 1, "CCC": 1}, emit=events.append)
+
+    symbols = [p["symbol"] for p in result["picks"]]
+    assert symbols[:2] == ["BBB", "AAA"]  # model's order kept; made-up FAKE and the repeat dropped
+    assert "FAKE" not in symbols and len(set(symbols)) == len(symbols)
+    first = result["picks"][0]
+    assert (first["entry"], first["target"], first["stop"], first["window_days"]) == (110.0, 121.0, 104.5, 20)
+    assert first["judge_score"] == 100 and not first["low_confidence"]
+    assert result["themes"] == {"IT": ["AAA", "BBB"]}
+    assert any(e["event"] == "text" and e["symbol"] == "BBB" for e in events)
+    # each pipeline step is its own call; the judge never shares a call with the write-up
+    assert llm.models[:2] == ["n1_summary", "n2_rank"] and llm.models[-1] == "n4_judge"
+    assert llm.models.count("n3_writeup") == 3 and llm.models.count("n4_judge") == 1
+    # who answered is stored with each pick and announced in pick_ready
+    assert (first["provider"], first["model"], first["fallback_reason"]) == ("mistral", "mistral-model", "gemini rate limit")
+    assert (first["judge_provider"], first["judge_model"]) == ("gemini", "gemini-model")
+    assert result["models"]["n1_summary"]["provider"] == "gemini"
+    ready = {e["symbol"]: e for e in events if e["event"] == "pick_ready"}
+    assert ready["BBB"]["provider"] == "mistral" and ready["BBB"]["fallback_reason"] == "gemini rate limit"
+    assert ready["AAA"]["fallback_reason"] is None
+
+
+def test_weak_note_is_rewritten_once_with_feedback_then_passes(world):
+    con, store, as_of = world
+    bad = "The company won a big order recently from a customer. [E:BBB:2099-01-01:1]\n"
+    llm = FakeLLM({"AAA": [_good("AAA")], "BBB": [bad, _good("BBB")], "CCC": [_good("CCC")]}, rank=["AAA", "BBB", "CCC"])
+    events = []
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1}, emit=events.append)
+
+    assert len(llm.write_calls["BBB"]) == 2 and len(llm.write_calls["AAA"]) == 1
+    assert "E:BBB:2099-01-01:1" in llm.write_calls["BBB"][1]  # feedback names the made-up id
+    assert any(e["event"] == "pick_restart" and e["symbol"] == "BBB" for e in events)
+    bbb = next(p for p in result["picks"] if p["symbol"] == "BBB")
+    assert bbb["judge_score"] == 100 and not bbb["low_confidence"] and bbb["invalid_citations"] == []
+
+
+def test_note_that_stays_weak_after_one_retry_is_saved_as_low_confidence(world):
+    con, store, as_of = world
+    bad = "The company won a big order recently from a customer. [E:BBB:2099-01-01:1]\n"
+    llm = FakeLLM({s: [bad if s == "BBB" else _good(s)] for s in ("AAA", "BBB", "CCC")}, rank=["AAA", "BBB", "CCC"])
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1})
+
+    assert len(llm.write_calls["BBB"]) == 2  # exactly one retry, never more
+    bbb = next(p for p in result["picks"] if p["symbol"] == "BBB")
+    assert bbb["low_confidence"] and bbb["judge_score"] < PASS_SCORE + 40
+    assert bbb["invalid_citations"] == ["E:BBB:2099-01-01:1"]
+    assert bbb["score_parts"]["evidence"] == 0  # made-up id -> zero for grounding
+
+
+def test_declined_note_is_low_confidence_and_not_retried(world):
+    con, store, as_of = world
+    llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")}, rank=["AAA", "BBB", "CCC"], declined=["CCC"])
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1})
+    ccc = next(p for p in result["picks"] if p["symbol"] == "CCC")
+    assert ccc["low_confidence"] and ccc["note"] == "" and "declined" in ccc["judge_note"]
+    assert "CCC" not in llm.write_calls
+
+
+def test_fired_signals_are_listed_by_code_even_if_the_note_ignores_them(world):
+    con, store, as_of = world
+    llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")})
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 2, "BBB": 1, "CCC": 1})
+    aaa = next(p for p in result["picks"] if p["symbol"] == "AAA")
+    names = [s["name"] for s in aaa["signals"]]
+    assert "MULTI_QUERY_HIT" in names and "NEAR_ATH" in names
+    assert "MULTI_QUERY_HIT" not in _good("AAA")
+
+
+def test_stocks_without_a_price_on_the_date_are_skipped_with_a_note(world):
+    con, store, as_of = world
+    con.execute("INSERT INTO stocks (symbol) VALUES ('GONE')")
+    llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")})
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1, "GONE": 1})
+    assert "GONE" not in [p["symbol"] for p in result["picks"]]
+    assert any("1 shortlisted stock(s) had no price" in n for n in result["notes"])
+
+
+def test_empty_shortlist_does_not_call_the_model(world):
+    con, store, as_of = world
+    llm = FakeLLM({})
+    assert run_research(con, store, llm, "swing", as_of, {})["picks"] == []
+    assert llm.models == []

@@ -236,3 +236,68 @@ out at the time it was made.
   not every stock, to keep the run time sensible.
 - **Judge score vs outcome** needs the LLM pipeline (Phase 6).
 
+## Phase 6: LLM pipeline
+
+**Challenges faced**
+
+- **Streaming prose vs. checking claims.** The HLD wants live text *and* a
+  judge that rejects unsupported claims. Streaming structured JSON is
+  awkward to show live, so the write-up is streamed as normal markdown where
+  each sentence ends with citation tags like `[M:TCS:pe]`; code pulls the
+  tags out afterwards. That keeps the live text readable and still lets code
+  check, without the model's help, that every cited id really exists.
+- **A made-up id must fail on its own.** With the judge's other scores
+  intact, a note citing a non-existent id still scored 65/100 -- above the
+  60 pass mark -- so the rewrite never triggered. Caught by a test. A fake
+  citation now forces the one rewrite and a "low confidence" flag whatever
+  the total.
+- **The judge's input limit.** The HLD caps the judge at 10k tokens, but 10
+  notes of up to ~1.8k tokens each exceed that. Dropping the lowest-ranked
+  notes (the HLD's rule for other steps) would leave picks unjudged, so the
+  judge runs in batches that each fit instead. A deliberate deviation.
+- **Claude was swapped for free-tier providers.** The pipeline now goes
+  through `engine/llm/` (Gemini main; Groq, Mistral, Ollama as backups),
+  chosen per step in `config/llm.yaml`. The Claude account had no credits.
+  Free tiers have no reliable JSON mode across providers, so N1/N2/N4 ask for
+  one JSON object, parse it, and treat unusable output like a failed
+  provider (next one in the chain).
+- **Free-tier model names drift.** Checked against each provider's live
+  list: Groq no longer has `llama-3.3-70b-versatile` (now `openai/gpt-oss-*`);
+  the other names in the spec still exist.
+- **Errors need different handling per kind.** LangChain's `.with_fallbacks()`
+  can't tell a rate limit (move on now) from a 5xx (retry with backoff) from a
+  bad key (disable), so the router does it. Errors are classified from status
+  codes and messages rather than each SDK's exception classes.
+- **`asyncio.run` per call spammed "Event loop is closed"** from the HTTP
+  clients' cleanup. The sync pipeline now runs the async router on one
+  long-lived loop in a background thread.
+
+**Verified live (2026-10-18):** a 6-stock run on the real DuckDB/Chroma data
+completed in ~145s. N1 on Groq, N2-N4 on Gemini; judge scores 67-83, no
+invented ids; one Gemini 503 was retried and succeeded. Mistral returned a 429
+on a single test call, i.e. the free-tier limits are real.
+
+**Not (yet) achievable compared to the Plan**
+
+- **Only a small live check so far.** One 6-stock run, read by eye. The exit
+  check "20 sampled reports pass the judge, no invented numbers on manual
+  check" is **not met**. Ollama (local) has never run: it isn't installed,
+  so its `llama3.1` name is unverified and it is skipped.
+- **Free-tier limits** (requests/minute and tokens/day) are untested at the
+  full 25-candidate size; the router falls back when one is hit.
+- **The judge is the same model as the writer by default** (Gemini for both), and only sees the cited
+  values. It can't catch a claim that is true but uncited, or a wrong
+  conclusion drawn from correct numbers. The code check (ids exist) is
+  reliable; the model check is a second opinion, not proof.
+- **Most numbers are blank on today's data** (see Phase 4), so real notes
+  would say "unknown" a lot until history is backfilled.
+- **Similar past cases and the `cases` collection are not used or filled
+  yet.** There are no past picks to retrieve, and adding a pick to `cases`
+  needs the pick id that Spring Boot assigns when it saves (Phase 7).
+- **Spring Boot doesn't call or relay `/engine/research` yet** (the SSE
+  relay is Phase 6's other half in the Plan), and nothing saves picks.
+- **Token limits are estimated (characters / 3), not counted** with the
+  token-counting API.
+- **Cost** is zero on free tiers; token counts are recorded per call but not
+  yet stored.
+

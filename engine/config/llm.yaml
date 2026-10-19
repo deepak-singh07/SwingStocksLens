@@ -1,0 +1,25 @@
+# Which model answers each pipeline step. Provider and model always come
+# from here, never from code. Entries are "provider:model"; the router walks
+# a step's chain in order and falls back automatically.
+# Model names were checked against each provider's live model list.
+# Groq no longer lists llama-3.3-70b-versatile; its free models are the
+# openai/gpt-oss ones. Ollama (local) is skipped while it isn't running.
+mode: live            # live | offline | mock   (env LLM_MODE overrides)
+steps:
+  n1_summary:
+    chain: [groq:openai/gpt-oss-20b, mistral:mistral-small-latest, ollama:llama3.1]
+    temperature: 0
+  n2_rank:
+    chain: [gemini:gemini-flash-latest, mistral:mistral-small-latest, groq:openai/gpt-oss-120b]
+    temperature: 0
+  n3_writeup:
+    chain: [gemini:gemini-flash-latest, mistral:mistral-small-latest, groq:openai/gpt-oss-120b]
+    temperature: 0.3
+  n4_judge:
+    chain: [gemini:gemini-flash-latest, mistral:mistral-small-latest, groq:openai/gpt-oss-120b]
+    temperature: 0
+retries_per_provider: 2
+backoff_base_seconds: 2    # waits 2s, 4s, ... between retries of one provider
+timeout_seconds: 60
+offline_model: ollama:llama3.1
+mock_fixtures_dir: engine/tests/fixtures/llm   # relative to the repository root

@@ -69,4 +69,19 @@ does — the Phase 1 write-up has the manual check that was run instead.)
   full window, the ranking score, that picks / shortlist / universe are all
   labelled, that costs come off decided picks, and that the report only
   counts decided picks.
+- **`test_pipeline.py`** — checks the research pipeline with a scripted
+  fake in place of the model (no network, no cost): the budget-trimming rule,
+  that made-up citations are caught and zero the evidence score, that
+  entry/target/stop come from code, that a weak or badly-cited note is
+  rewritten exactly once (with the reviewer's reasons) and then saved as
+  "low confidence" if still weak, that a declined note isn't retried, and
+  that fired signals are listed even if the note ignores them, that the
+  judge is always its own call, and that each pick records which provider and
+  model wrote it.
+- **`test_llm.py`** — checks the model layer with scripted fake chat models:
+  config validation, providers disabled without a key (no key value ever
+  logged), rate limits moving on without retrying, 5xx errors retried with
+  2s/4s backoff, a bad key disabling a provider for good, every provider
+  failing, unusable JSON falling to the next provider, mid-stream failure
+  clearing the partial text, mock and offline modes, and the health endpoint.
 
