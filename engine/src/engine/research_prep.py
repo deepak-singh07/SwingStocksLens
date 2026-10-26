@@ -5,6 +5,7 @@ from datetime import date
 import duckdb
 
 from .announcements import EvidenceStore
+from .cases import CaseStore
 from .features import compute_features, feature_id, find_move_start
 from .graph import Announcement, build_graph, events_near_move_start, peer_events, sector_themes
 from .signals import evaluate_signals
@@ -18,6 +19,7 @@ def prepare_research(
     mode: str,
     as_of: date,
     queries_passed: dict[str, int],
+    case_store: CaseStore | None = None,
 ) -> dict:
     """Phase 4's whole job for one run (the HLD's Steps A, B, C and E):
     for each shortlisted symbol, the named numbers, the signals that fired,
@@ -63,6 +65,7 @@ def prepare_research(
         ).fetchall()
         move_start = find_move_start([r[0] for r in closes], [r[1] for r in closes])
         stocks[symbol] = {
+            "sector": info.get(symbol, {}).get("sector"),
             "features": {name: value for name, value in f.items()},
             "feature_ids": {name: feature_id(symbol, name) for name, value in f.items() if value is not None},
             "signals": evaluate_signals(f, mode, queries_passed[symbol]),
@@ -71,6 +74,10 @@ def prepare_research(
             "events_near_move_start": events_near_move_start(graph, symbol, move_start),
             "move_start": move_start.isoformat() if move_start else None,
         }
+        # The HLD's Step E: the 5 most similar past picks and how they ended.
+        stocks[symbol]["similar_cases"] = (
+            case_store.similar(mode, info.get(symbol, {}).get("sector"), stocks[symbol]["signals"]) if case_store else []
+        )
     return {
         "as_of": as_of.isoformat(),
         "mode": mode,

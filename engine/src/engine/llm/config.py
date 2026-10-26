@@ -33,6 +33,8 @@ def parse_entry(entry: str) -> tuple[str, str]:
 class StepConfig(BaseModel):
     chain: list[str] = Field(min_length=1)
     temperature: float = Field(default=0.0, ge=0, le=2)
+    # Reasoning models (gpt-oss, Gemini) spend part of this on thinking before they answer.
+    max_tokens: int = Field(default=8192, ge=256)
 
     @field_validator("chain")
     @classmethod

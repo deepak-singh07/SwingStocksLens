@@ -19,8 +19,12 @@ numbers, never an invented claim.
   stock's measurements and signals, and (soon) runs the AI research. See `engine/README.md`.
 - **`api/`** — the Spring Boot (Java) service that owns your stock-picking
   queries and will serve the browser. See `api/README.md`.
+- **`web/`** — the browser app (React): the four buttons, live research view,
+  run and pick pages with chart and evidence. See `web/README.md`.
 - **`.gitignore`** — files Git should never track (downloaded data,
   virtual environments, caches, secrets).
 
-The React (frontend) service described in the two plan documents hasn't
-been started yet.
+Running everything locally needs three terminals: the engine
+(`uv run uvicorn engine.main:app --port 8000` in `engine/`), the API
+(`./mvnw spring-boot:run` in `api/`) and the browser app (`npm run dev` in
+`web/`). AI provider keys go in `engine/.env` (see `engine/.env.example`).

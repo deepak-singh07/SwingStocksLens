@@ -142,6 +142,9 @@ def test_end_to_end_ranks_writes_judges_and_adds_code_levels(world):
     ready = {e["symbol"]: e for e in events if e["event"] == "pick_ready"}
     assert ready["BBB"]["provider"] == "mistral" and ready["BBB"]["fallback_reason"] == "gemini rate limit"
     assert ready["AAA"]["fallback_reason"] is None
+    # the finished pick rides along so the app can save it the moment it is ready
+    assert ready["BBB"]["pick"]["entry"] == 110.0 and ready["BBB"]["pick"]["claims"][0]["ids"] == ["M:BBB:close"]
+    assert ready["BBB"]["pick"]["claims"][0]["values"] == {"M:BBB:close": 110.0}
 
 
 def test_weak_note_is_rewritten_once_with_feedback_then_passes(world):
@@ -204,3 +207,22 @@ def test_empty_shortlist_does_not_call_the_model(world):
     llm = FakeLLM({})
     assert run_research(con, store, llm, "swing", as_of, {})["picks"] == []
     assert llm.models == []
+
+
+def test_max_picks_limits_a_resumed_run(world):
+    con, store, as_of = world
+    llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")})
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1}, max_picks=2)
+    assert len(result["picks"]) == 2
+
+
+def test_similar_past_cases_reach_the_write_up_prompt(world, tmp_path):
+    from engine.cases import CaseStore
+
+    con, store, as_of = world
+    cases = CaseStore(tmp_path / "cases", embedding_function=FakeEmbedding())
+    cases.update([dict(pick_id="9", mode="swing", sector="IT", signals=[], judge_score=80, status="loss",
+                       end_return_pct=-5.0)])
+    llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")})
+    run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1}, case_store=cases)
+    assert "Similar past picks" in llm.write_calls["AAA"][0] and "loss (case score 68" in llm.write_calls["AAA"][0]

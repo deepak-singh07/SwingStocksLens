@@ -18,7 +18,9 @@ AUTH_FAILED = "disabled (auth failed)"
 UNREACHABLE = "disabled (not running)"
 
 
-def build_chat_model(provider: str, model: str, timeout: int, temperature: float = 0.0, env: dict | None = None) -> BaseChatModel:
+def build_chat_model(
+    provider: str, model: str, timeout: int, temperature: float = 0.0, env: dict | None = None, max_tokens: int = 8192
+) -> BaseChatModel:
     """One LangChain chat model per provider. The SDKs' own retries are off
     (max_retries=0): the router does the retrying so it can tell a rate limit
     from a server error."""
@@ -27,22 +29,29 @@ def build_chat_model(provider: str, model: str, timeout: int, temperature: float
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         return ChatGoogleGenerativeAI(
-            model=model, google_api_key=env.get(KEY_VARS["gemini"]), temperature=temperature, timeout=timeout, max_retries=0
+            model=model, google_api_key=env.get(KEY_VARS["gemini"]), temperature=temperature, timeout=timeout, max_retries=0,
+            max_output_tokens=max_tokens,
         )
     if provider == "groq":
         from langchain_groq import ChatGroq
 
-        return ChatGroq(model=model, api_key=env.get(KEY_VARS["groq"]), temperature=temperature, timeout=timeout, max_retries=0)
+        return ChatGroq(
+            model=model, api_key=env.get(KEY_VARS["groq"]), temperature=temperature, timeout=timeout, max_retries=0,
+            max_tokens=max_tokens,
+        )
     if provider == "mistral":
         from langchain_mistralai import ChatMistralAI
 
-        return ChatMistralAI(model=model, api_key=env.get(KEY_VARS["mistral"]), temperature=temperature, timeout=timeout, max_retries=0)
+        return ChatMistralAI(
+            model=model, api_key=env.get(KEY_VARS["mistral"]), temperature=temperature, timeout=timeout, max_retries=0,
+            max_tokens=max_tokens,
+        )
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
         return ChatOllama(
             model=model, base_url=env.get("OLLAMA_BASE_URL") or DEFAULT_OLLAMA_URL, temperature=temperature,
-            client_kwargs={"timeout": timeout},
+            client_kwargs={"timeout": timeout}, num_predict=max_tokens,
         )
     raise ValueError(f"unknown provider '{provider}'")
 

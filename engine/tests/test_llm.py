@@ -71,7 +71,7 @@ def make_router(scripts, config=None, env=None):
         sleeps.append(seconds)
 
     registry = ProviderRegistry(env=dict(ENV if env is None else env), ollama_probe=lambda url: False)
-    router = Router(config or make_config(), registry, sleep=sleep, build=lambda p, m, t, temp, e: chats[p])
+    router = Router(config or make_config(), registry, sleep=sleep, build=lambda p, m, t, temp, e, mt: chats[p])
     return router, chats, sleeps
 
 
@@ -84,6 +84,7 @@ def run(router, step="n2_rank", **kw):
 
 def test_default_config_file_is_valid():
     cfg = load_config(env={})
+    assert all(step.max_tokens >= 4096 for step in cfg.steps.values())
     assert cfg.mode == "live" and cfg.chain_for("n1_summary")[0] == ("groq", "openai/gpt-oss-20b")
     assert cfg.steps["n3_writeup"].temperature == 0.3 and cfg.steps["n4_judge"].temperature == 0
 

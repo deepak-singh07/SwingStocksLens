@@ -10,6 +10,7 @@ import duckdb
 from langgraph.graph import END, START, StateGraph
 
 from .announcements import EvidenceStore
+from .cases import CaseStore
 from .features import feature_id
 from .llm import LLM, AllProvidersFailed, LLMRefused
 from .outcomes import STOP_MULT, TARGET_MULT, WINDOW_DAYS
@@ -61,10 +62,7 @@ class Grounding:
         return bool(self.cited) and not self.invalid
 
 
-def check_grounding(text: str, valid_ids: set[str]) -> Grounding:
-    cited = list(dict.fromkeys(_CITE.findall(text)))
-    invalid = [c for c in cited if c not in valid_ids]
-    uncited = 0
+def _sentences(text: str):
     for line in text.splitlines():
         line = line.strip().lstrip("-*0123456789. ").strip()
         if not line or line.startswith("#"):
@@ -76,8 +74,25 @@ def check_grounding(text: str, valid_ids: set[str]) -> Grounding:
                 sentences[-1] += " " + part
             else:
                 sentences.append(part)
-        uncited += sum(1 for x in sentences if len(x.split()) >= 4 and not _CITE.search(x))
+        yield from sentences
+
+
+def check_grounding(text: str, valid_ids: set[str]) -> Grounding:
+    cited = list(dict.fromkeys(_CITE.findall(text)))
+    invalid = [c for c in cited if c not in valid_ids]
+    uncited = sum(1 for x in _sentences(text) if len(x.split()) >= 4 and not _CITE.search(x))
     return Grounding(cited, invalid, uncited)
+
+
+def extract_claims(text: str) -> list[dict]:
+    """Each cited sentence of a note with the ids it cites -- what the
+    pick_evidence table stores and the report's evidence chips link to."""
+    claims = []
+    for sentence in _sentences(text):
+        ids = list(dict.fromkeys(_CITE.findall(sentence)))
+        if ids:
+            claims.append({"text": _CITE.sub("", sentence).strip(), "ids": ids})
+    return claims
 
 
 def plan_levels(entry: float, mode: str) -> dict:
@@ -228,6 +243,7 @@ class Pipeline:
     # never mix up the stream (the HLD's queue-outside-state rule).
     emit: Callable[[dict], None] = lambda event: None
     extra_notes: list = field(default_factory=list)
+    max_picks: int = MAX_PICKS
 
     # N1 ---------------------------------------------------------------
     def n1_summary(self, state: State) -> State:
@@ -260,9 +276,9 @@ class Pipeline:
             if pick["symbol"] in kept and pick["symbol"] not in seen:
                 seen.add(pick["symbol"])
                 ranked.append({"symbol": pick["symbol"], "reason": pick["reason"]})
-        ranked = ranked[:MAX_PICKS]
+        ranked = ranked[:self.max_picks]
         for symbol in kept:  # top up from the code ranking if the model returned too few valid picks
-            if len(ranked) >= min(MIN_PICKS, len(kept)):
+            if len(ranked) >= min(MIN_PICKS, len(kept), self.max_picks):
                 break
             if symbol not in seen:
                 seen.add(symbol)
@@ -283,6 +299,10 @@ class Pipeline:
                 user += ["", "Recent positive announcements by sector peers (cite these ids):", *stock["peer_events"]]
             if stock["events_near_move_start"]:
                 user += ["", f"Announcements near when the move began ({stock['move_start']}):", *stock["events_near_move_start"]]
+            if stock.get("similar_cases"):
+                user += ["", "Similar past picks and how they ended (context only; do not cite or quote them):",
+                         *(f"- {c['outcome']} (case score {c['case_score']:.0f}), signals: {', '.join(c['signals']) or 'none'}"
+                           for c in stock["similar_cases"])]
             theme = next((s for s, members in prepared["themes"].items() if symbol in members), None)
             if theme:
                 user += ["", f"Sector theme: {theme} ({', '.join(prepared['themes'][theme])} are all on the shortlist)"]
@@ -391,8 +411,14 @@ class Pipeline:
             ]
             writer = state.get("writers", {}).get(symbol, {})
             judge = state.get("judged_by", {}).get(symbol, {})
+            note = state["writeups"].get(symbol, "")
+            values = {e["id"]: e["text"] for e in stock["evidence"]}
+            values.update({feature_id(symbol, n): _round(v) for n, v in stock["features"].items() if v is not None})
+            claims = [{**c, "values": {i: values.get(i) for i in c["ids"]}} for c in extract_claims(note)]
             picks.append({
                 "rank": rank, "symbol": symbol, "reason": r["reason"],
+                "sector": stock.get("sector"),
+                "claims": claims,
                 # which model wrote and judged this note (and why it wasn't the first choice)
                 "provider": writer.get("provider"), "model": writer.get("model"),
                 "fallback_reason": writer.get("fallback_reason"),
@@ -409,7 +435,7 @@ class Pipeline:
         for p in picks:
             self.emit({"event": "pick_ready", "symbol": p["symbol"], "rank": p["rank"], "provider": p["provider"],
                        "model": p["model"], "fallback_reason": p["fallback_reason"], "judge_score": p["judge_score"],
-                       "low_confidence": p["low_confidence"]})
+                       "low_confidence": p["low_confidence"], "pick": p})
         return {"result": {
             "as_of": prepared["as_of"], "mode": mode, "picks": picks, "models": state.get("models", {}),
             "themes": prepared["themes"], "notes": state.get("notes", []) + self.extra_notes,
@@ -442,11 +468,13 @@ def run_research(
     as_of: date,
     queries_passed: dict[str, int],
     emit: Callable[[dict], None] = lambda event: None,
+    case_store: CaseStore | None = None,
+    max_picks: int = MAX_PICKS,
 ) -> dict:
     """Shortlist in, judged research notes out. Steps A-E (numbers, signals,
     graph, pre-score cut to 25, retrieval) are plain code; then the LLM
     steps run as a LangGraph."""
-    prepared = prepare_research(con, store, mode, as_of, queries_passed)
+    prepared = prepare_research(con, store, mode, as_of, queries_passed, case_store)
     # Stocks with no price on the as-of date have no features: they can't be researched.
     live = {s: q for s, q in queries_passed.items() if prepared["stocks"][s]["features"]}
     scores = {
@@ -459,6 +487,6 @@ def run_research(
     if not candidates:
         return {"as_of": as_of.isoformat(), "mode": mode, "picks": [], "themes": {}, "notes": notes + ["Nothing to research"],
                 "candidates_considered": 0}
-    pipeline = Pipeline(llm=llm, mode=mode, emit=emit, extra_notes=notes)
+    pipeline = Pipeline(llm=llm, mode=mode, emit=emit, extra_notes=notes, max_picks=max(1, max_picks))
     final = pipeline.build().invoke({"prepared": prepared, "scores": scores, "candidates": candidates, "notes": []})
     return final["result"]

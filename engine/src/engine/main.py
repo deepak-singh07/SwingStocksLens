@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from . import db
 from .announcements import EvidenceStore, NSEAnnouncementFetcher
+from .cases import CaseStore
 from .config import settings
 from .holidays import HolidayCalendar
 from .llm import ConfigError, RoutedLLM, get_router, health as llm_health
@@ -88,8 +89,44 @@ def prepare(request: PrepareRequest):
         con.close()
 
 
+class ResearchRequest(PrepareRequest):
+    # On a resumed run, only the picks still missing are wanted.
+    max_picks: int | None = None
+
+
+class CaseUpdate(BaseModel):
+    pick_id: str
+    mode: str
+    sector: str | None = None
+    signals: list[str] = []
+    judge_score: float
+    status: str  # win | loss | timeout | no_data
+    end_return_pct: float | None = None
+    rating: int | None = None  # +1 thumbs up, -1 thumbs down
+    low_confidence: bool = False
+
+
+class CasesUpdateRequest(BaseModel):
+    cases: list[CaseUpdate]
+
+
+@app.post("/engine/cases/update")
+def cases_update(request: CasesUpdateRequest):
+    """Writes closed picks and their outcomes into the `cases` collection
+    and returns the pick ids that are now in sync (all of them, or fewer if
+    the store failed partway -- the caller retries the rest next time)."""
+    store = CaseStore(settings.chroma_path)
+    synced: list[str] = []
+    for case in request.cases:
+        try:
+            synced += store.update([case.model_dump()])
+        except Exception:  # noqa: BLE001 - one bad case must not lose the others
+            continue
+    return {"synced": synced}
+
+
 @app.post("/engine/research")
-def research(request: PrepareRequest):
+def research(request: ResearchRequest):
     """Runs the research pipeline (N1-N4) for a shortlist and streams
     progress as server-sent events: pick_start / text / pick_restart /
     pick_declined, then one final `done` event carrying the full result
@@ -108,6 +145,8 @@ def research(request: PrepareRequest):
                 result = run_research(
                     con, EvidenceStore(settings.chroma_path), RoutedLLM(get_router()), request.mode, as_of,
                     request.queries_passed, emit=events.put,
+                    case_store=CaseStore(settings.chroma_path),
+                    **({"max_picks": request.max_picks} if request.max_picks else {}),
                 )
             finally:
                 con.close()

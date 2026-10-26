@@ -129,8 +129,10 @@ class Router:
             for n in range(cfg.retries_per_provider + 1):
                 started = time.monotonic()
                 streamed = False
+                meta: dict = {}
                 try:
-                    chat = self._build(provider, model, cfg.timeout_seconds, cfg.steps[step].temperature, self.registry.env)
+                    chat = self._build(provider, model, cfg.timeout_seconds, cfg.steps[step].temperature, self.registry.env,
+                                       cfg.steps[step].max_tokens)
                     async with asyncio.timeout(cfg.timeout_seconds * 2):
                         if stream:
                             text, agg = "", None
@@ -146,8 +148,10 @@ class Router:
                         else:
                             reply = await chat.ainvoke(messages)
                             text, usage = _text(reply.content), getattr(reply, "usage_metadata", None)
+                            meta = getattr(reply, "response_metadata", None) or {}
                     if not text.strip():
-                        raise ValueError("empty answer")
+                        why = meta.get("finish_reason") or meta.get("done_reason") or "unknown"
+                        raise ValueError(f"empty answer (finish_reason={why}, output_tokens={(usage or {}).get('output_tokens')})")
                     if validate:
                         validate(text)
                 except Exception as e:  # noqa: BLE001 - classified below

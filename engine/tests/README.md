@@ -78,6 +78,10 @@ does — the Phase 1 write-up has the manual check that was run instead.)
   that fired signals are listed even if the note ignores them, that the
   judge is always its own call, and that each pick records which provider and
   model wrote it.
+- **`test_cases.py`** — the case-score rules from the HLD table (including its
+  own 80 -> 68 example), that sending the same pick twice doesn't double-count,
+  that low-confidence picks are never added, and that similar-case lookup
+  filters by mode and drops weak cases.
 - **`test_llm.py`** — checks the model layer with scripted fake chat models:
   config validation, providers disabled without a key (no key value ever
   logged), rate limits moving on without retrying, 5xx errors retried with

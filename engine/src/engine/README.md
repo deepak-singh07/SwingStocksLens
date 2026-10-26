@@ -92,6 +92,11 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   `mock` (fixed text from `tests/fixtures/llm/`, no network); the `LLM_MODE`
   environment variable overrides it. Keys go in `engine/.env` (see
   `.env.example`) and are never logged.
+- **`cases.py`** — the engine's memory of past picks: how each closed pick ended
+  and a 0-100 score for it (wins raise it, losses cut it, your thumbs adjust
+  it). The research step looks up the 5 most similar past picks (same mode;
+  anything scoring under 30 is ignored) and shows them to the writer as
+  context. Cases are added when a pick closes, not when it is made.
 - **`pipeline.py`** — the research steps (N1 summary, N2 rank, N3 write-up,
   N4 judge, one rewrite of weak notes, then save), wired together with
   LangGraph. Code cuts the shortlist to 25 first, sets entry/target/stop
@@ -101,7 +106,7 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
 - **`main.py`** — the web server. Exposes `/engine/health` (is it running?)
   `/engine/sync` (go fetch the latest data, now including sectors and
   announcements) and `/engine/prepare` (numbers, signals and evidence for a
-  shortlist) and `/engine/research` (runs the research pipeline and streams
+  shortlist), `/engine/cases/update` (record closed picks' outcomes) and `/engine/research` (runs the research pipeline and streams
   progress live). `/engine/health` also reports the LLM mode and whether each
   provider is enabled, disabled (no key), or disabled (auth failed).
 - **`data/`** — small reference files bundled with the code. See

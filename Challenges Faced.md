@@ -291,13 +291,70 @@ on a single test call, i.e. the free-tier limits are real.
   reliable; the model check is a second opinion, not proof.
 - **Most numbers are blank on today's data** (see Phase 4), so real notes
   would say "unknown" a lot until history is backfilled.
-- **Similar past cases and the `cases` collection are not used or filled
-  yet.** There are no past picks to retrieve, and adding a pick to `cases`
-  needs the pick id that Spring Boot assigns when it saves (Phase 7).
-- **Spring Boot doesn't call or relay `/engine/research` yet** (the SSE
-  relay is Phase 6's other half in the Plan), and nothing saves picks.
+- **Similar past cases and the Spring Boot relay** were finished in Phase 7.
 - **Token limits are estimated (characters / 3), not counted** with the
   token-counting API.
 - **Cost** is zero on free tiers; token counts are recorded per call but not
   yet stored.
 
+## Phase 7: Report UI + feedback
+
+**Challenges faced**
+
+- **Cases are written when a pick closes, not when it is made.** The HLD
+  says the Save step adds new cases, but a case holds *how the pick ended*, and
+  an open pick has no outcome to learn from. So `/engine/cases/update` upserts
+  a case when Check Past Picks closes the pick, with everything it needs in the
+  request (so it does not depend on an id the engine never saw). The score is
+  recomputed from the pick's judge score each time, so re-sending a pick, or a
+  thumbs-down arriving later, can never double-count.
+- **A real bug the fake engine could not catch.** The Java HTTP client opens
+  with an HTTP/2 upgrade; uvicorn ignores it and drops the request body, so
+  the engine answered "body: field required". The Spring-side tests use a stub
+  engine, so only running the two real services together showed it. Fixed by
+  forcing HTTP/1.1.
+- **Stale classes after deleting a file.** Maven does not remove the compiled
+  class of a deleted source file, so the old `ShortlistController` kept
+  answering `/api/picks/swing` with an empty list until a clean build.
+- **SQLite and "the id just inserted".** Each statement runs on its own
+  connection, so `last_insert_rowid()` returned 0. Inserts now use
+  `INSERT ... RETURNING id`.
+- **A "null" that read as 0.** `ResultSet.wasNull()` only refers to the column
+  read just before it; reading the run id with other columns in between made
+  a job with no run report run 0. Caught by running the app, not by tests.
+- **Picks are saved as they are announced.** The engine's `pick_ready` event
+  now carries the whole finished pick, so Spring Boot can save each one
+  immediately (the HLD's rule). The engine still announces them all at the end
+  of its final step, so a crash mid-run saves nothing from that run; the
+  resume path covers the case where the stream is cut part-way.
+- **Resuming a half-finished run.** Pressing the button again reuses the same
+  run, sends only stocks without a pick, and tells the engine how many picks
+  are still wanted, so a resumed run can't overshoot 10.
+- **Reasoning models eat the output budget.** Groq's `gpt-oss-20b` answered
+  "empty" once its hidden reasoning used all 2048 output tokens. Each step now
+  has a configurable `max_tokens` (default 8192), and an empty answer reports
+  why the model stopped.
+
+**Not (yet) achievable compared to the Plan**
+
+- **The exit check "full flow from Run to saved, scored picks" is only shown
+  with a mock model.** A live run reached the writing step and streamed the
+  note through Spring Boot to the browser, but Gemini's free quota was used up
+  and Groq/Mistral were rate-limited, so the judge failed on every provider
+  and nothing was saved. The rate-limit handling (wait and retry once,
+  keep un-judged notes, judge one note per call) is still to do.
+- **The shortlist is empty on today's real data**, because fundamentals are
+  missing (see Phase 2/4). The check ran on a scratch copy of the database
+  where six large stocks were given passing fundamentals; the original file was
+  not touched.
+- **The UI was checked by loading it against the real services** and looking at
+  screenshots, not by automated browser tests. The data-heavy cases (a pick
+  with many evidence chips, a 50/200-day average line) were not seen with real
+  content, as the price history is only about three weeks.
+- **Spring Boot's picks and runs have no migration story yet.** Tables are
+  created if missing; a later change to a column needs a hand migration.
+- **Check Past Picks needs prices after the pick date**, so on a fresh sync a
+  new pick simply stays "open" until the next sync brings newer days.
+- **No pagination or filters** on runs/picks, and the chart has no zoom.
+- **The case store has not run with real picks**, so how much similar-case
+  context helps the writer is untested.
