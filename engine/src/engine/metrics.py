@@ -57,15 +57,20 @@ SELECT
     CASE WHEN equity > 0 THEN (operating_profit / (equity + COALESCE(borrowings, 0))) * 100 END AS roce_pct,
     CASE WHEN equity > 0 THEN (net_profit / equity) * 100 END AS roe_pct,
     CASE WHEN equity > 0 THEN borrowings / equity END AS debt_to_equity,
+    -- LAG(.., 3) is the row three rows back; it is only "three years ago" if
+    -- no year is missing in between, hence the fiscal_year check.
     CASE
-        WHEN sales > 0 AND LAG(sales, 3) OVER (PARTITION BY symbol ORDER BY fiscal_year) > 0
-        THEN (POW(sales / LAG(sales, 3) OVER (PARTITION BY symbol ORDER BY fiscal_year), 1.0 / 3) - 1) * 100
+        WHEN sales > 0 AND LAG(fiscal_year, 3) OVER w = fiscal_year - 3 AND LAG(sales, 3) OVER w > 0
+        THEN (POW(sales / LAG(sales, 3) OVER w, 1.0 / 3) - 1) * 100
     END AS sales_cagr_3y_pct,
     CASE
-        WHEN net_profit > 0 AND LAG(net_profit, 3) OVER (PARTITION BY symbol ORDER BY fiscal_year) > 0
-        THEN (POW(net_profit / LAG(net_profit, 3) OVER (PARTITION BY symbol ORDER BY fiscal_year), 1.0 / 3) - 1) * 100
-    END AS profit_cagr_3y_pct
+        WHEN net_profit > 0 AND LAG(fiscal_year, 3) OVER w = fiscal_year - 3 AND LAG(net_profit, 3) OVER w > 0
+        THEN (POW(net_profit / LAG(net_profit, 3) OVER w, 1.0 / 3) - 1) * 100
+    END AS profit_cagr_3y_pct,
+    eps,
+    shares_outstanding
 FROM annual_financials
+WINDOW w AS (PARTITION BY symbol ORDER BY fiscal_year)
 ORDER BY symbol, effective_date;
 
 DELETE FROM daily_metrics;
@@ -81,13 +86,19 @@ SELECT
     p.close,
     p.high_all_time,
     CASE WHEN p.high_52w > 0 THEN (p.high_52w - p.close) / p.high_52w * 100 END,
-    CASE WHEN q.shares_outstanding IS NOT NULL THEN p.close * q.shares_outstanding / 1e7 END,
+    CASE WHEN COALESCE(q.shares_outstanding, a.shares_outstanding) IS NOT NULL
+         THEN p.close * COALESCE(q.shares_outstanding, a.shares_outstanding) / 1e7 END,
     a.debt_to_equity,
     a.roce_pct,
     a.roe_pct,
     a.sales_cagr_3y_pct,
     a.profit_cagr_3y_pct,
-    CASE WHEN q.eps_ttm > 0 THEN p.close / q.eps_ttm END,
+    -- Trailing-12-month EPS when four quarters are known; until then the
+    -- last financial year's EPS, never a mix. A loss gives no PE either way.
+    CASE
+        WHEN q.eps_ttm IS NOT NULL THEN CASE WHEN q.eps_ttm > 0 THEN p.close / q.eps_ttm END
+        WHEN a.eps > 0 THEN p.close / a.eps
+    END,
     s.promoter_pct,
     p.vol_avg_1w,
     p.vol_avg_1y,

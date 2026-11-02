@@ -6,6 +6,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 import polars as pl
+import requests
 
 # The free "full bhavcopy with delivery" format (sec_bhavdata_full) isn't
 # published before this date — verified by probing NSE's archive directly.
@@ -102,17 +103,28 @@ def parse_delivery_csv(text: str) -> pl.DataFrame | None:
 class NSEBhavcopyFetcher:
     """Real fetcher, backed by jugaad_data's NSE archive client."""
 
-    def __init__(self):
+    def __init__(self, with_delivery: bool = True):
         from jugaad_data.nse import NSEArchives
 
         self._archives = NSEArchives()
+        # The delivery file is a second download per day. The history backfill
+        # skips it: delivery % is a nice-to-have no query uses, and it
+        # roughly halves the time per day.
+        self._with_delivery = with_delivery
 
     def fetch_prices(self, day: date) -> list[PriceRow]:
-        price_text = self._archives.bhavcopy_raw(day)
+        try:
+            price_text = self._archives.bhavcopy_raw(day)
+        except requests.HTTPError as e:
+            # For a day with no file (a holiday) NSE sometimes answers 404
+            # instead of an empty page; either way there is no data for it.
+            if e.response is not None and e.response.status_code == 404:
+                raise BhavcopyUnavailable(f"No bhavcopy file for {day}") from e
+            raise
         prices = parse_price_csv(price_text, day)
 
         delivery_by_symbol: dict[str, float] = {}
-        if day >= DELIVERY_DATA_START:
+        if self._with_delivery and day >= DELIVERY_DATA_START:
             try:
                 delivery_text = self._archives.full_bhavcopy_raw(day)
                 delivery_df = parse_delivery_csv(delivery_text)

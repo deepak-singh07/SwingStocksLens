@@ -15,6 +15,7 @@ from . import db
 from .announcements import EvidenceStore, NSEAnnouncementFetcher
 from .cases import CaseStore
 from .config import settings
+from .external_fundamentals import YahooAnnualFetcher
 from .holidays import HolidayCalendar
 from .llm import ConfigError, RoutedLLM, get_router, health as llm_health
 from .pipeline import run_research
@@ -57,6 +58,8 @@ def sync():
             announcement_fetcher=NSEAnnouncementFetcher(),
             evidence_store=EvidenceStore(settings.chroma_path),
             announcements_days_back=settings.announcements_days_back,
+            annual_fetcher=YahooAnnualFetcher(),
+            annual_max_seconds=settings.annual_fetch_max_seconds,
         )
         return {"ok": True, "message": summary.as_message()}
     except SyncStopped as e:

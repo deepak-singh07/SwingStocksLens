@@ -257,3 +257,43 @@ def test_daily_metrics_is_rebuilt_after_a_sync(con, tmp_path):
     assert summary.daily_metrics_rows == 1
     row = con.execute("SELECT close FROM daily_metrics WHERE symbol='TCS'").fetchone()
     assert row == (100.0,)
+
+
+class _NoStore:
+    def add(self, chunks):
+        return 0
+
+
+class _AnnouncementsThatNeverFinish:
+    def fetch(self, from_date, to_date):
+        raise KeyboardInterrupt  # what a stopped or killed sync looks like from inside
+
+
+def test_daily_metrics_is_rebuilt_before_the_slow_announcements_step(con, tmp_path):
+    """A sync cut short during announcements (the slowest step) used to leave
+    daily_metrics weeks behind the prices, so queries ran on stale data."""
+    calendar = _calendar(tmp_path)
+    day1 = date(2026, 10, 12)
+    price_fetcher = FakePriceFetcher(rows_by_day={day1: [_row("TCS", day1, close=100.0)]})
+    db.set_last_fetched_date(con, date(2026, 10, 11))
+
+    with pytest.raises(KeyboardInterrupt):
+        _sync(con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+              today=day1, announcement_fetcher=_AnnouncementsThatNeverFinish(), evidence_store=_NoStore())
+
+    assert con.execute("SELECT close FROM daily_metrics WHERE symbol='TCS'").fetchone() == (100.0,)
+
+
+def test_save_prices_handles_more_rows_than_one_insert_batch_and_upserts(con):
+    from engine.sync import save_prices
+
+    day = date(2026, 10, 12)
+    rows = [_row(f"S{i:04d}", day, close=float(i)) for i in range(1000)]  # more than one batch of rows
+
+    save_prices(con, rows)
+    save_prices(con, [_row("S0007", day, close=999.0)])  # a re-fetch of one day updates, not duplicates
+
+    assert con.execute("SELECT count(*) FROM daily_prices").fetchone()[0] == 1000
+    assert con.execute("SELECT count(*) FROM stocks").fetchone()[0] == 1000
+    assert con.execute("SELECT close FROM daily_prices WHERE symbol = 'S0007'").fetchone() == (999.0,)
+    assert con.execute("SELECT close FROM daily_prices WHERE symbol = 'S0999'").fetchone() == (999.0,)

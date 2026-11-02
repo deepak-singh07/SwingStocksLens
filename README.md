@@ -16,15 +16,55 @@ numbers, never an invented claim.
   building each phase, and what the Plan/HLD describe that isn't fully
   working yet, with the honest reason why.
 - **`engine/`** — the Python service that downloads market data, computes each
-  stock's measurements and signals, and (soon) runs the AI research. See `engine/README.md`.
+  stock's measurements and signals, and runs the AI research. See `engine/README.md`.
 - **`api/`** — the Spring Boot (Java) service that owns your stock-picking
-  queries and will serve the browser. See `api/README.md`.
+  queries, runs the buttons and serves the browser. See `api/README.md`.
 - **`web/`** — the browser app (React): the four buttons, live research view,
   run and pick pages with chart and evidence. See `web/README.md`.
+- **`docker-compose.yml`** — runs all three services together (see below).
 - **`.gitignore`** — files Git should never track (downloaded data,
   virtual environments, caches, secrets).
 
-Running everything locally needs three terminals: the engine
+## Running it
+
+**With Docker** (one command, three containers):
+
+    cp engine/.env.example engine/.env     # then put your free-tier keys in it
+    docker compose up --build              # open http://localhost:3000
+
+No keys yet? `LLM_MODE=mock docker compose up` runs the whole app with canned
+model answers. Data lives in two named volumes (`market-data`, `app-data`), so
+it survives restarts. The first **Sync Market Data** downloads years of NSE
+history and takes a while.
+
+**Without Docker**, three terminals: the engine
 (`uv run uvicorn engine.main:app --port 8000` in `engine/`), the API
 (`./mvnw spring-boot:run` in `api/`) and the browser app (`npm run dev` in
-`web/`). AI provider keys go in `engine/.env` (see `engine/.env.example`).
+`web/`, then open http://localhost:5173). AI provider keys go in `engine/.env`
+(see `engine/.env.example`).
+
+Tests: `uv run pytest` in `engine/`, `./mvnw test` in `api/`, `npm run build`
+in `web/` (type-checks the app).
+
+## What has and has not been shown to work
+
+- **Works and is tested:** the stock queries, the signals and features, the
+  evidence store, the win/loss rules, the research pipeline (with a fake model),
+  saving picks, resuming a failed run, Check Past Picks, and the browser app.
+  The Docker files are new and have **not been built or run yet**.
+- **Backtest: no real result yet.** The backtest harness exists
+  (`engine/src/engine/backtest.py`). The machine now holds two years of prices and
+  four years of annual company figures (from Yahoo Finance), but the backtest has
+  not been run on them, there is no Nifty data, and the annual figures' announce
+  dates are an assumption (year end + 90 days). Any number here would be
+  invented, so none is given. See `Challenges Faced.md` (Phase 5 and "Zero picks").
+- **History comes from a separate command.** A normal sync only moves forward. Run
+  `uv run python -m engine.backfill` in `engine/` once to load two years of prices
+  and the annual figures (about 15 minutes), then Sync Market Data as usual.
+- **Live AI runs are limited by the free tiers.** The model chain falls back and
+  waits out rate limits, but a recent 3-stock run on free quotas produced one
+  pick with no note, one unscored and one low-scoring pick. It completes; the
+  quality target (20 sampled notes passing the judge) is not met.
+- **No demo GIF yet:** it needs a good live run to record.
+
+Research aid only, not investment advice.

@@ -60,3 +60,36 @@ def test_parse_delivery_csv_strips_header_whitespace():
 
 def test_parse_delivery_csv_returns_none_when_unavailable():
     assert parse_delivery_csv(NOT_AVAILABLE_HTML) is None
+
+
+def _fetcher_whose_download_answers(status_code):
+    import requests
+
+    from engine.bhavcopy import NSEBhavcopyFetcher
+
+    class Archives:
+        def bhavcopy_raw(self, day):
+            response = requests.Response()
+            response.status_code = status_code
+            raise requests.HTTPError(f"{status_code} error", response=response)
+
+    fetcher = NSEBhavcopyFetcher.__new__(NSEBhavcopyFetcher)  # skip building the real NSE client
+    fetcher._archives, fetcher._with_delivery = Archives(), False
+    return fetcher
+
+
+def test_a_404_for_a_day_means_no_file_for_that_day():
+    import pytest as _pytest
+
+    from engine.bhavcopy import BhavcopyUnavailable
+
+    with _pytest.raises(BhavcopyUnavailable):
+        _fetcher_whose_download_answers(404).fetch_prices(date(2024, 12, 25))
+
+
+def test_other_http_errors_are_not_mistaken_for_a_holiday():
+    import pytest as _pytest
+    import requests
+
+    with _pytest.raises(requests.HTTPError):
+        _fetcher_whose_download_answers(403).fetch_prices(date(2024, 12, 26))

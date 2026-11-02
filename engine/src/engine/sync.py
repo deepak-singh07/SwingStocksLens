@@ -10,6 +10,7 @@ from . import db
 from .announcements import AnnouncementFetcher, EvidenceStore, sync_announcements
 from .bhavcopy import BhavcopyFetcher, BhavcopyUnavailable, NSEBhavcopyFetcher
 from .corporate_actions import CorporateActionsFetcher, NSECorporateActionsFetcher, apply_adjustments
+from .external_fundamentals import AnnualFundamentalsFetcher, ExternalSummary, sync_external_annual
 from .financial_results import FinancialResultsFetcher, NSEFinancialResultsFetcher
 from .fundamentals_sync import rebuild_annual_financials, save_financial_results, save_shareholding
 from .holidays import HolidayCalendar
@@ -53,6 +54,8 @@ class SyncSummary:
     sectors_error: str | None = None
     announcement_chunks: int = 0
     announcements_error: str | None = None
+    external: ExternalSummary | None = None
+    external_error: str | None = None
 
     def as_message(self) -> str:
         parts = [f"Fetched {len(self.days_fetched)} day(s)"]
@@ -68,6 +71,10 @@ class SyncSummary:
             )
         if self.fundamentals_error:
             parts.append(f"fundamentals not checked ({self.fundamentals_error})")
+        if self.external and (self.external.fetched or self.external.no_data or self.external.errors):
+            parts.append(self.external.as_message())
+        if self.external_error:
+            parts.append(f"annual figures not fetched ({self.external_error})")
         if self.sectors_error:
             parts.append(f"sectors not updated ({self.sectors_error})")
         if self.announcement_chunks:
@@ -92,6 +99,34 @@ def _fetch_prices(fetcher: BhavcopyFetcher, day: date, settled: bool) -> list:
     raise last_error
 
 
+_ROWS_PER_INSERT = 400
+
+
+def _insert_in_batches(con: duckdb.DuckDBPyConnection, head: str, one_row: str, tail: str, rows: list) -> None:
+    """One INSERT per few hundred rows. DuckDB's executemany runs a statement
+    per row and took ~30 seconds for a day's 2,700 prices; the same rows as
+    multi-row INSERTs take a fraction of a second."""
+    for start in range(0, len(rows), _ROWS_PER_INSERT):
+        part = rows[start:start + _ROWS_PER_INSERT]
+        con.execute(head + ", ".join([one_row] * len(part)) + tail, [value for row in part for value in row])
+
+
+def save_prices(con: duckdb.DuckDBPyConnection, rows: list) -> None:
+    _insert_in_batches(
+        con, "INSERT INTO stocks (symbol, status) VALUES ", "(?, 'active')", " ON CONFLICT (symbol) DO NOTHING",
+        [[r.symbol] for r in rows],
+    )
+    _insert_in_batches(
+        con,
+        "INSERT INTO daily_prices (symbol, date, open, high, low, close, volume, delivery_pct) VALUES ",
+        "(?, ?, ?, ?, ?, ?, ?, ?)",
+        """ ON CONFLICT (symbol, date) DO UPDATE SET
+            open = excluded.open, high = excluded.high, low = excluded.low,
+            close = excluded.close, volume = excluded.volume, delivery_pct = excluded.delivery_pct""",
+        [[r.symbol, r.date, r.open, r.high, r.low, r.close, r.volume, r.delivery_pct] for r in rows],
+    )
+
+
 def sync_market_data(
     con: duckdb.DuckDBPyConnection,
     calendar: HolidayCalendar,
@@ -105,6 +140,8 @@ def sync_market_data(
     announcement_fetcher: AnnouncementFetcher | None = None,
     evidence_store: EvidenceStore | None = None,
     announcements_days_back: int = 90,
+    annual_fetcher: AnnualFundamentalsFetcher | None = None,
+    annual_max_seconds: float | None = None,
 ) -> SyncSummary:
     price_fetcher = price_fetcher or NSEBhavcopyFetcher()
     corporate_actions_fetcher = corporate_actions_fetcher or NSECorporateActionsFetcher()
@@ -130,21 +167,7 @@ def sync_market_data(
             summary.days_inferred_holiday.append(day)
             continue
 
-        con.executemany(
-            "INSERT INTO stocks (symbol, status) VALUES (?, 'active') "
-            "ON CONFLICT (symbol) DO NOTHING",
-            [[r.symbol] for r in rows],
-        )
-        con.executemany(
-            """
-            INSERT INTO daily_prices (symbol, date, open, high, low, close, volume, delivery_pct)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (symbol, date) DO UPDATE SET
-                open = excluded.open, high = excluded.high, low = excluded.low,
-                close = excluded.close, volume = excluded.volume, delivery_pct = excluded.delivery_pct
-            """,
-            [[r.symbol, r.date, r.open, r.high, r.low, r.close, r.volume, r.delivery_pct] for r in rows],
-        )
+        save_prices(con, rows)
         summary.new_stocks.update(r.symbol for r in rows)
         summary.days_fetched.append(day)
 
@@ -176,12 +199,26 @@ def sync_market_data(
         summary.shareholding_fetched = len(shareholding_records)
 
         db.set_last_fundamentals_check(con, today)
-        summary.annual_financials_rows = rebuild_annual_financials(con)
     except Exception as e:
         # Same principle as corporate actions: don't lose the price sync
         # over a fundamentals hiccup. last_fundamentals_check is only
         # advanced on success, so nothing in this window is skipped next time.
         summary.fundamentals_error = str(e)
+
+    # Annual figures from Yahoo (opt-in like the Phase 4 inputs below). Time
+    # limited: the most-traded stocks go first and the rest follow on the
+    # next sync, so one slow Yahoo never holds the whole sync hostage.
+    if annual_fetcher is not None:
+        try:
+            summary.external = sync_external_annual(con, annual_fetcher, max_seconds=annual_max_seconds)
+        except Exception as e:
+            summary.external_error = str(e)
+
+    summary.annual_financials_rows = rebuild_annual_financials(con)
+    # The metrics need nothing from the slow steps below (sectors,
+    # announcements), so they are rebuilt now: a sync cut short there must
+    # not leave daily_metrics weeks behind the prices.
+    summary.daily_metrics_rows = rebuild_daily_metrics(con)
 
     # Phase 4 inputs. Opt-in (None = skipped) so a sync that doesn't pass
     # them -- notably every pre-Phase-4 test -- never touches the network
@@ -200,7 +237,5 @@ def sync_market_data(
             db.set_last_announcements_check(con, today)
         except Exception as e:
             summary.announcements_error = str(e)
-
-    summary.daily_metrics_rows = rebuild_daily_metrics(con)
 
     return summary

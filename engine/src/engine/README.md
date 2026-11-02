@@ -39,6 +39,17 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   four quarters of results up into one full-year figure per company (only
   once all four quarters are actually in, so a half-finished year never
   looks like a complete one).
+- **`external_fundamentals.py`** — fetches each stock's last four years of
+  annual results (sales, profit, equity, debt, EPS, share count) from Yahoo
+  Finance, because NSE's own results feed only reaches back a few weeks and
+  the 3-year growth rates and most ratios in the queries need years. Most
+  traded stocks first, a time limit per sync, and every stock is remembered
+  so a stopped run carries on where it left off.
+- **`backfill.py`** — fills in history the normal sync never fetches. Run
+  `uv run python -m engine.backfill` (add `--price-years 3`, `--max-minutes 30`
+  or `--no-fundamentals` as needed). It fetches older daily prices newest
+  first and the Yahoo annual figures, then rebuilds the metrics. Stop the
+  engine's sync first: only one process can write the database at a time.
 - **`metrics.py`** — combines prices and fundamentals into the single
   "daily metrics" table your queries actually run against: this week's
   return, 52-week high, P/E, ROE, debt/equity, 3-year growth, promoter %,
@@ -48,7 +59,10 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   missing since the last sync and downloads them one at a time (saving as
   it goes, so a failure partway through doesn't lose anything already
   fetched); applies any new corporate actions; checks for new quarterly
-  results and shareholding filings; then rebuilds the daily metrics table.
+  results and shareholding filings; asks Yahoo for annual figures (time
+  limited); then rebuilds the daily metrics table, before the slow
+  sector and announcement steps so a sync cut short there can't leave the
+  metrics behind the prices.
 - **`sectors.py`** — fills in each stock's sector from NSE's sector-index
   lists (Auto, Banks, IT, Pharma...). Covers only the few hundred larger
   stocks those lists contain; the rest stay blank.

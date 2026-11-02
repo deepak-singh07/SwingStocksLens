@@ -76,7 +76,37 @@ CREATE TABLE IF NOT EXISTS annual_financials (
     net_profit DOUBLE,
     equity DOUBLE,
     borrowings DOUBLE,
+    eps DOUBLE,  -- the year's basic EPS; the PE fallback while a stock has no 4 quarters of EPS
+    shares_outstanding BIGINT,  -- the market-cap fallback while quarterly filings carry no share count
     PRIMARY KEY (symbol, fiscal_year)
+);
+
+-- Annual figures from Yahoo Finance (see external_fundamentals.py): NSE's
+-- filing feed only goes back a few weeks, so the 3-year growth rates and
+-- the ratios behind most queries come from here. Kept apart from
+-- annual_financials, which is rebuilt from scratch on every sync.
+CREATE TABLE IF NOT EXISTS external_annual (
+    symbol VARCHAR NOT NULL,
+    fiscal_year INTEGER NOT NULL,
+    period_end DATE NOT NULL,
+    sales DOUBLE,
+    operating_profit DOUBLE,
+    net_profit DOUBLE,
+    equity DOUBLE,
+    borrowings DOUBLE,
+    eps DOUBLE,
+    shares_outstanding BIGINT,
+    PRIMARY KEY (symbol, fiscal_year)
+);
+
+-- One row per symbol asked of Yahoo, so a sync (or a stopped backfill)
+-- picks up where it left off and 'no_data' symbols (ETFs, bonds) aren't
+-- asked again every time.
+CREATE TABLE IF NOT EXISTS external_fetch_log (
+    symbol VARCHAR PRIMARY KEY,
+    fetched_at TIMESTAMP NOT NULL,
+    status VARCHAR NOT NULL,  -- 'ok' | 'no_data'
+    years INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS shareholding (
@@ -120,6 +150,8 @@ CREATE TABLE IF NOT EXISTS sync_state (
 # them to an existing database file, so they're added separately.
 _MIGRATIONS = [
     "ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS last_announcements_check DATE",
+    "ALTER TABLE annual_financials ADD COLUMN IF NOT EXISTS eps DOUBLE",
+    "ALTER TABLE annual_financials ADD COLUMN IF NOT EXISTS shares_outstanding BIGINT",
 ]
 
 

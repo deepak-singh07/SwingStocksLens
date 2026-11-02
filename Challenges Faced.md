@@ -358,3 +358,200 @@ on a single test call, i.e. the free-tier limits are real.
 - **No pagination or filters** on runs/picks, and the chart has no zoom.
 - **The case store has not run with real picks**, so how much similar-case
   context helps the writer is untested.
+
+## Rate-limit handling (after Phase 7)
+
+- **When every provider is rate limited, the router now waits once.** It reads
+  the provider's own "try again in 12s" hint (header or message), waits that
+  long plus a second, and tries the rate-limited providers once more. A wait
+  longer than `rate_limit_max_wait_seconds` (60) is not taken, and a provider
+  whose *daily* quota is gone is skipped for an hour instead of being asked
+  again on every call.
+- **An empty or unusable answer gets one more try from the same provider**
+  before moving on (the gpt-oss empty-answer case).
+- **The judge now scores one note per call.** If no provider can judge a note,
+  the pick is saved with no score, flagged "Low confidence" and "not scored",
+  instead of failing the whole run. It is never turned into a past case.
+- **A "crash" that was my own timeout.** Three live runs seemed to kill the
+  Python process with `Fatal Python error: PyEval_SaveThread ... GIL is released`,
+  and I first blamed the Gemini SDK (and tried a different HTTP transport and event
+  loop, both reverted). The common factor was that every one of those runs was
+  wrapped in `timeout`, and each was slow (rate-limit waits and 60-second Gemini
+  timeouts), so the run was being killed mid-call. Run without a time limit,
+  a 3-stock run finished cleanly in about two minutes.
+- **What that run showed:** the wait-and-retry works against the real providers,
+  and the run completes instead of failing. But on today's free quotas the output
+  is poor: Gemini's daily quota was already gone, Mistral returned 429 on every
+  call, and Groq alone could not cover writing, rewriting and judging. The result
+  was one pick with no note, one unscored pick and one scored 15 (all flagged low
+  confidence). So the exit check (judged picks that pass) is still unmet, to be
+  retried when quotas reset or with more fallbacks.
+
+## Phase 8: Hardening
+
+**What was added**
+
+- **Docker Compose** (`docker-compose.yml`) with one Dockerfile per service: the
+  engine (Python, installed from `uv.lock`), the API (built with Maven, run on a
+  Debian-based JRE because the DuckDB and SQLite drivers need glibc) and the web
+  app (built with Vite, served by nginx, which also forwards `/api` to the API
+  and leaves the live job stream unbuffered). Data is kept in two named volumes;
+  keys come from `engine/.env` and only the engine container receives them.
+- **Error states in the browser:** a dropped job stream shows "Lost the
+  connection... Reconnecting" and rebuilds the panel from the server's replay
+  (instead of stalling or showing everything twice); the error banner has a
+  "Try again" button; a first-time user is told to sync first; a crash while
+  drawing a page shows a message and a Reload button instead of a blank screen.
+  Engine down, a job already running, an empty shortlist and a failed run already
+  had clear messages from earlier phases.
+- **README:** run instructions and an explicit list of what has and has not been
+  shown to work.
+
+**Not (yet) achievable compared to the Plan**
+
+- **The Docker setup was never built or started.** Docker Desktop was not running
+  on the machine (and memory was tight), so only `docker compose config` was
+  checked. Expect small fixes on the first real build (an image tag, a health
+  check, a path).
+- **No backtest results in the README.** The Plan asks for them, but there is only
+  about three weeks of history and no fundamentals, so no honest result exists.
+- **No demo GIF.** It needs a live run that produces good, judged picks, which
+  the free-tier limits have not allowed yet.
+- **The error-state changes were type-checked and built, not exercised in a
+  browser** (for example, killing the API mid-job to watch the reconnect).
+
+
+## Zero picks: finding and fixing the empty data
+
+Both Find Picks buttons returned no stocks even though 2,795 stocks were stored.
+Counting how many stocks survive each condition of each query, one condition at
+a time, showed that the stock count was never the problem.
+
+**What was wrong**
+
+- **Every ratio was empty.** On the date the app used, debt/equity, ROCE, ROE,
+  3-year growth and P/E had a value for 0 of 2,691 stocks, and market cap for 138.
+  Almost every query condition reads one of those, so every query ended at zero
+  at the first fundamentals condition. The cause: `annual_financials` is built
+  from NSE's quarterly filings, and NSE's filing feed only returned filings from
+  the last few weeks (quarterly results from September 2026 on), so only 2 stocks
+  had a complete financial year, and a 3-year growth rate needs four.
+- **The metrics were two weeks behind the prices.** Prices ran to 30 Oct while
+  `daily_metrics` stopped at 16 Oct, and the app runs queries on the metrics'
+  newest date. `daily_metrics` was rebuilt as the very last step of a sync,
+  after the sector and announcement steps. A sync that stopped during
+  announcements (the slowest step; its "last checked" date was never saved)
+  never reached the rebuild.
+- **Why the first sync never finished.** Saving one day's ~2,700 prices took about
+  30 seconds, because DuckDB's `executemany` runs one statement per row. Ten
+  years (~2,500 days) would have needed about 20 hours, so it was always
+  abandoned partway. Writing the same rows as multi-row INSERTs of 400 takes under
+  a second: the 2-year backfill, which was heading for about three hours at
+  18-24 seconds a day, finished in a few minutes.
+- **Only 27 trading days of prices.** Because of the above, and because the
+  normal sync only moves forward and never goes back to fill in the past. With 27 days,
+  "52-week high" and "all-time high" are really 27-day highs, and the one-year
+  average volume is a 27-day average, which made the volume-spike query (M3)
+  impossible: a 5-day average can't be five times a 27-day average that contains it
+  unless almost all the volume is in those five days.
+
+**Decisions**
+
+- **Annual figures come from Yahoo Finance, not from NSE.** Yahoo serves four
+  fiscal years of income statement and balance sheet per NSE symbol (`TCS.NS`)
+  for free, with no key; a probe on four symbols returned FY2023 to FY2026 for
+  all of them. That is exactly what a 3-year growth rate needs (FY2026 against
+  FY2023). Alternatives not taken: the screener.in export (needs a login and its
+  terms don't allow scraping), and walking NSE's older results API (a different,
+  older XBRL layout for every year, a large parser to write and test). The cost is
+  a third-party source with no guarantees, so it is kept in its own tables
+  (`external_annual`, `external_fetch_log`) and merged in when `annual_financials`
+  is rebuilt. NSE's own filings win where both cover a year.
+- **Yahoo doesn't say when a result was announced**, and the "no peeking" rule
+  needs that date. A year's figures count as public 90 days after its year end
+  (SEBI allows 60), so a past date never sees a result early.
+- **ROCE and the other ratios use the same definitions as before.** Operating
+  profit is pre-tax profit plus interest expense (the EBIT approximation the NSE
+  filing parser already used), borrowings are Yahoo's "Total Debt" (which includes
+  lease liabilities, so debt/equity runs slightly higher than a strict figure).
+- **P/E and market cap fall back to the annual figures.** Trailing-12-month EPS
+  needs four quarters of filings, which don't exist yet, so P/E falls back to the
+  last financial year's EPS and market cap to the year's share count. Quarterly
+  data wins as soon as it exists, a loss gives no P/E, and the two are never mixed.
+  The catch: right after a year end, annual EPS is up to seven months old.
+- **3-year growth checks that a year isn't missing.** The old SQL took "the row
+  three rows back", which is the wrong year if a company has a gap. It now also
+  requires that row's fiscal year to be exactly three years earlier.
+- **Rebuild the metrics before the slow steps.** `daily_metrics` needs nothing
+  from sectors or announcements, so it is rebuilt right after the fundamentals.
+  A sync that dies in announcements no longer leaves the metrics behind.
+- **The Yahoo step has a time limit inside a normal sync** (10 minutes, most-traded
+  stocks first, remembered per stock), so one slow Yahoo can't hold a sync hostage
+  and the rest follows on the next sync. The full first load is the backfill
+  command, which has no limit: `uv run python -m engine.backfill`.
+- **Older prices are fetched newest-first.** A stopped run still leaves one
+  unbroken recent stretch and the next run continues from its edge. Gaps count as
+  holidays only once an earlier real trading day proves it, and five missing
+  weekdays in a row stop the run instead: NSE throttling us looks exactly like a
+  missing file, and wrongly marked holidays are remembered forever.
+- **Two years of history, not ten.** Two years makes "52-week high" and "one-year
+  average volume" real and is what the backfill fetches by default
+  (`--price-years` goes further, and the run continues from where it stopped).
+  The catch: "all-time high" now means the highest price in those two years.
+- **The history download skips the delivery % file** (a second download per day,
+  used by no query), so backfilled days have no delivery % until it is added with
+  `--delivery`. A few days are downloaded in parallel (3) but saved strictly in
+  order, so the holiday rules still see the days newest-first.
+- **NSE answers a holiday with HTTP 404, not an empty file.** Christmas 2024 made
+  the backfill stop with "HTTPError 404", which looked like a network failure. A
+  404 now counts as "no file for that day" (anything else, like a 403, still
+  stops the run). The forward sync benefits too.
+- **Stopping a run by killing it skips its clean-up.** Twice I stopped the
+  backfill while tuning its speed; the clean-up that rescales the new rows for
+  earlier splits and bonuses (it runs in a `finally`) did not run, and I applied it
+  by hand for those days. It protects against a clean stop, not against a kill.
+- **Split and bonus factors are carried to the older rows.** The sync only
+  adjusted the rows it held when it processed each action, so freshly fetched older
+  rows would sit on the pre-split scale. The backfill applies the already-applied
+  factors to the rows it adds, and looks up the actions that fall in the new stretch.
+
+**Results on the real data (as of 30 Oct 2026)**
+
+| | Before | After |
+|---|---|---|
+| Data date the app queries | 16 Oct | 30 Oct |
+| Price history | 27 trading days | 2 years (from 4 Nov 2024) |
+| Stocks with ROCE / ROE | 0 | 2,278 |
+| Stocks with 3-year sales growth | 0 | 2,269 |
+| Stocks with P/E | 0 | 2,015 |
+| Stocks with market cap | 138 | 2,339 |
+| M1 (near high, 2,703 stocks) passes | 0 | 16 |
+| M2 (high growth) passes | 0 | 33 |
+| M3 (volume spike) passes | 0 | 23 |
+| R1 (recovery) passes | 0 | 42 |
+
+These counts come from the same conditions as `queries.yaml`, written out as SQL
+in a throwaway script; they were not yet confirmed by pressing Find Picks in the app.
+
+**Still not right**
+
+- **379 of 2,773 traded symbols have no Yahoo figures** (ETFs, bonds, new
+  listings, and symbols Yahoo names differently). They stay blank and fail every
+  fundamentals condition, as the plan intends for a missing field.
+- **Banks and finance companies** have "debt" that is mostly deposits, so
+  debt/equity and ROCE mean little for them. This was already true of the design.
+- **Promoter holding covers 2,143 stocks, not all.** It comes from NSE's
+  shareholding filings, which also only reach back to September; it fills in as
+  companies file.
+- **Yahoo can change or throttle.** A rate-limit answer stops the run cleanly, but
+  nothing here has been watched over weeks. The figures were looked at for four
+  symbols (TCS, RELIANCE, HBLENGINE, 20MICRONS) and had sensible sizes, but they
+  were not compared against an independent source such as the companies' filings.
+- **The engine must be restarted to use the new sync.** The already-running engine
+  process still has the old code; the data fixed here is in the database, which the
+  app reads, but the Sync Market Data button only gets the Yahoo step, the earlier
+  metrics rebuild and the 404 handling after a restart.
+- **Near the all-time high is now a two-year high**, so M1 is stricter than a real
+  all-time-high screen would be for old stocks. Fetching more years fixes it.
+- **No Nifty data yet** (unchanged): the pre-score used to rank the shortlist is
+  still the placeholder (1-week return, or the average of ROCE and ROE).

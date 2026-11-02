@@ -118,6 +118,84 @@ def test_promoter_pct_respects_filed_date(con):
     assert on_day[7] == 75.0
 
 
+def _annual(con, rows):
+    con.executemany(
+        "INSERT INTO annual_financials (symbol, fiscal_year, effective_date, sales, operating_profit, net_profit, "
+        "equity, borrowings, eps, shares_outstanding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+
+
+def _growth_row(con, day):
+    return con.execute(
+        "SELECT sales_cagr_3y_pct, profit_cagr_3y_pct FROM daily_metrics WHERE symbol = ? AND date = ?",
+        [SYMBOL, day],
+    ).fetchone()
+
+
+def test_three_year_growth_compares_with_the_fiscal_year_three_years_back(con):
+    start = date(2026, 1, 1)
+    _insert_prices(con, start, [100.0] * 3)
+    _annual(con, [
+        [SYMBOL, 2023, date(2023, 6, 1), 1000.0, 0, 100.0, 500, 0, None, None],
+        [SYMBOL, 2024, date(2024, 6, 1), 1200.0, 0, 130.0, 500, 0, None, None],
+        [SYMBOL, 2025, date(2025, 6, 1), 1500.0, 0, 160.0, 500, 0, None, None],
+        [SYMBOL, 2026, date(2025, 12, 1), 2000.0, 0, 200.0, 500, 0, None, None],
+    ])
+
+    rebuild_daily_metrics(con)
+
+    sales, profit = _growth_row(con, start)
+    assert round(sales, 4) == round(((2000.0 / 1000.0) ** (1 / 3) - 1) * 100, 4)
+    assert round(profit, 4) == round(((200.0 / 100.0) ** (1 / 3) - 1) * 100, 4)
+
+
+def test_three_year_growth_is_blank_when_a_year_is_missing_in_between(con):
+    start = date(2026, 1, 1)
+    _insert_prices(con, start, [100.0] * 3)
+    # Four rows, but FY2024 is absent: the row three back is FY2022, not FY2023.
+    _annual(con, [
+        [SYMBOL, 2022, date(2022, 6, 1), 1000.0, 0, 100.0, 500, 0, None, None],
+        [SYMBOL, 2023, date(2023, 6, 1), 1100.0, 0, 110.0, 500, 0, None, None],
+        [SYMBOL, 2025, date(2025, 6, 1), 1500.0, 0, 150.0, 500, 0, None, None],
+        [SYMBOL, 2026, date(2025, 12, 1), 2000.0, 0, 200.0, 500, 0, None, None],
+    ])
+
+    rebuild_daily_metrics(con)
+
+    assert _growth_row(con, start) == (None, None)
+
+
+def test_pe_and_market_cap_fall_back_to_the_annual_figures(con):
+    start = date(2026, 1, 1)
+    _insert_prices(con, start, [100.0] * 3)
+    _annual(con, [[SYMBOL, 2025, date(2025, 6, 1), 1000.0, 0, 100.0, 500, 0, 5.0, 40_000_000]])
+
+    rebuild_daily_metrics(con)
+
+    row = _metrics_row(con, start)
+    assert row[5] == 100.0 / 5.0  # pe from the year's EPS
+    assert row[6] == 100.0 * 40_000_000 / 1e7  # market cap from the year's share count
+
+
+def test_quarterly_figures_win_over_the_annual_fallback_and_a_loss_gives_no_pe(con):
+    start = date(2026, 1, 1)
+    _insert_prices(con, start, [100.0] * 3)
+    _annual(con, [[SYMBOL, 2025, date(2025, 6, 1), 1000.0, 0, 100.0, 500, 0, 5.0, 40_000_000]])
+    save_financial_results(con, [
+        _quarter(date(2025, 3, 31), date(2025, 5, 1), eps=-1.0, shares=48_000_000),
+        _quarter(date(2025, 6, 30), date(2025, 8, 1), eps=-1.0),
+        _quarter(date(2025, 9, 30), date(2025, 11, 1), eps=-1.0),
+        _quarter(date(2025, 12, 31), date(2025, 12, 20), eps=-1.0),
+    ])
+
+    rebuild_daily_metrics(con)
+
+    row = _metrics_row(con, start)
+    assert row[5] is None  # four quarters of losses: no PE, and not the older annual EPS either
+    assert row[6] == 100.0 * 48_000_000 / 1e7
+
+
 def test_annual_ratios_respect_effective_date(con):
     start = date(2026, 1, 1)
     _insert_prices(con, start, [100.0] * 10)
