@@ -114,4 +114,5 @@ export type JobEventName =
   | "pick_ready"
   | "judge_score"
   | "error"
-  | "done";
+  | "done"
+  | "reconnecting";

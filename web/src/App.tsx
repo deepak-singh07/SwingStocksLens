@@ -91,7 +91,14 @@ export default function App() {
         <button onClick={() => start("validate", api.checkPast)} disabled={running}>Check Past Picks</button>
       </nav>
 
-      {message && <p className="banner bad" role="alert">{message}</p>}
+      {message && (
+        <p className="banner bad" role="alert">
+          {message} <button className="link" onClick={() => { setMessage(null); refresh(); }}>Try again</button>
+        </p>
+      )}
+      {status && !status.dataAsOf && !message && (
+        <p className="banner">No market data yet. Press <b>Sync Market Data</b> first; the first sync takes a while.</p>
+      )}
       {status?.runningJob && !job && <p className="banner">A job is running…</p>}
 
       {job && (

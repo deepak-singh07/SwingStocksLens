@@ -65,6 +65,9 @@ export function followJob(jobId: number, onEvent: (name: JobEventName, data: any
   source.onerror = () => {
     // A closed stream also lands here; only report a drop if we never finished.
     if (source.readyState === EventSource.CLOSED) return;
+    // The browser reconnects by itself and the server replays the job from its first
+    // event, so the panel starts over rather than showing everything twice.
+    onEvent("reconnecting", {});
   };
   return () => source.close();
 }

@@ -28,6 +28,7 @@ to `http://localhost:8080`.
 - **`src/components/`** — `JobPanel` (live job), `Lists` (tables), `RunView`,
   `PickView`, `PriceChart` (plain SVG, no chart library), `Markdown` (thesis
   with evidence chips).
+  `ErrorBoundary` (a message and Reload button if a page fails to draw).
 - **`src/styles.css`** — all styling, with a dark theme that follows your system.
 
 ## Running it

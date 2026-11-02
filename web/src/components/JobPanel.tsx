@@ -25,15 +25,18 @@ interface JobView {
   warnings: string[];
   summary: string | null;
   failure: string | null;
+  reconnecting: boolean;
 }
 
 const empty: JobView = {
-  step: null, done: 0, total: 0, shortlist: null, texts: {}, writing: null, picks: [], warnings: [], summary: null, failure: null,
+  step: null, done: 0, total: 0, shortlist: null, texts: {}, writing: null, picks: [], warnings: [], summary: null, failure: null, reconnecting: false,
 };
 
 type Action = { name: JobEventName; data: any };
 
 function reduce(state: JobView, { name, data }: Action): JobView {
+  if (name === "reconnecting") return { ...empty, reconnecting: true };
+  if (state.reconnecting) state = { ...state, reconnecting: false };
   switch (name) {
     case "progress":
       return { ...state, step: data.step, done: data.done, total: data.total };
@@ -95,6 +98,9 @@ export function JobPanel({ jobId, type, onFinished, onOpenPick }: Props) {
         {view.failure != null && <span className="badge badge-loss">Failed</span>}
       </header>
 
+      {view.reconnecting && !finished && (
+        <p className="warn" role="status">Lost the connection to the app server. Reconnecting… (the job keeps running on the server)</p>
+      )}
       {!finished && view.step && (
         <div className="progress">
           <span>{view.step}</span>

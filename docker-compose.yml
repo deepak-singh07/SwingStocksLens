@@ -1,0 +1,36 @@
+# Run everything:  docker compose up --build   then open http://localhost:3000
+# Keys go in engine/.env (copy engine/.env.example); only the engine ever sees them.
+# No keys? Start with  LLM_MODE=mock docker compose up  to try the app with canned answers.
+services:
+  engine:
+    build: ./engine
+    env_file:
+      - path: ./engine/.env
+        required: false
+    environment:
+      LLM_MODE: ${LLM_MODE:-live}
+    volumes:
+      - market-data:/data
+    restart: unless-stopped
+
+  api:
+    build: ./api
+    depends_on:
+      engine:
+        condition: service_healthy
+    volumes:
+      - market-data:/data
+      - app-data:/appdata
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    depends_on:
+      - api
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+volumes:
+  market-data:   # market.duckdb, the Chroma evidence/cases store (written by the engine)
+  app-data:      # app.db: jobs, runs, picks (written by the API)
