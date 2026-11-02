@@ -43,7 +43,12 @@ export function PickView({ pickId, refreshKey }: { pickId: number; refreshKey: n
         </div>
       </header>
 
-      {pick.lowConfidence && (
+      {pick.lowConfidence && pick.judgeScore == null && (
+        <p className="warn">
+          This note has not been scored: the AI providers were rate limited when it was judged. Read it with extra care.
+        </p>
+      )}
+      {pick.lowConfidence && pick.judgeScore != null && (
         <p className="warn">
           The reviewer was not satisfied with this note even after one rewrite{pick.judgeNote ? ` (${pick.judgeNote})` : ""}. Treat it with extra care.
         </p>

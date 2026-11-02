@@ -64,8 +64,9 @@ class FakeLLM:
     """Scripted stand-in for Claude. `notes` maps symbol -> list of drafts
     (one per attempt); `declined` raises LLMRefused for those symbols."""
 
-    def __init__(self, notes, rank=None, declined=(), judge=None):
+    def __init__(self, notes, rank=None, declined=(), judge=None, unjudgeable=()):
         self.notes, self.rank, self.declined = notes, rank, set(declined)
+        self.unjudgeable = set(unjudgeable)
         self.judge = judge or (lambda symbol, text: dict(evidence=35, logic=25, plan=20, check=10, risks=10))
         self.write_calls: dict[str, list[str]] = {}
         self.models: list[str] = []
@@ -80,6 +81,8 @@ class FakeLLM:
             order = self.rank if self.rank is not None else symbols
             return {"picks": [{"symbol": s, "reason": f"{s} looks good"} for s in order]}, _used(step)
         blocks = re.findall(r"### (\w+)\nNOTE:\n(.*?)\n\nCODE CHECK", user, re.S)
+        if any(s in self.unjudgeable for s, _ in blocks):
+            raise AllProvidersFailed(step, [Attempt("gemini", "m", "rate_limit")])
         return {"verdicts": [{"symbol": s, **self.judge(s, t), "unsupported": []} for s, t in blocks]}, _used(step)
 
     def stream_text(self, *, step, system, user, on_text):
@@ -134,7 +137,7 @@ def test_end_to_end_ranks_writes_judges_and_adds_code_levels(world):
     assert any(e["event"] == "text" and e["symbol"] == "BBB" for e in events)
     # each pipeline step is its own call; the judge never shares a call with the write-up
     assert llm.models[:2] == ["n1_summary", "n2_rank"] and llm.models[-1] == "n4_judge"
-    assert llm.models.count("n3_writeup") == 3 and llm.models.count("n4_judge") == 1
+    assert llm.models.count("n3_writeup") == 3 and llm.models.count("n4_judge") == 3  # one call per note
     # who answered is stored with each pick and announced in pick_ready
     assert (first["provider"], first["model"], first["fallback_reason"]) == ("mistral", "mistral-model", "gemini rate limit")
     assert (first["judge_provider"], first["judge_model"]) == ("gemini", "gemini-model")
@@ -181,6 +184,21 @@ def test_declined_note_is_low_confidence_and_not_retried(world):
     ccc = next(p for p in result["picks"] if p["symbol"] == "CCC")
     assert ccc["low_confidence"] and ccc["note"] == "" and "declined" in ccc["judge_note"]
     assert "CCC" not in llm.write_calls
+
+
+def test_note_the_judge_could_not_score_is_kept_as_unjudged_not_a_failed_run(world):
+    con, store, as_of = world
+    llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")}, rank=["AAA", "BBB", "CCC"], unjudgeable=["BBB"])
+    events = []
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1}, emit=events.append)
+
+    bbb = next(p for p in result["picks"] if p["symbol"] == "BBB")
+    assert bbb["judge_score"] is None and bbb["low_confidence"] and "Not judged" in bbb["judge_note"]
+    assert bbb["note"] and bbb["judge_provider"] is None  # the note itself is kept
+    assert len(llm.write_calls["BBB"]) == 1  # not sent back to the writer
+    assert any(e["event"] == "judge_failed" and e["symbol"] == "BBB" for e in events)
+    others = [p for p in result["picks"] if p["symbol"] != "BBB"]
+    assert all(p["judge_score"] == 100 for p in others)  # one failure costs one score
 
 
 def test_fired_signals_are_listed_by_code_even_if_the_note_ignores_them(world):

@@ -115,11 +115,14 @@ class Verdict:
     invalid_ids: list[str]
     low_confidence: bool = False
     note: str | None = None
+    judged: bool = True  # False when no provider could judge the note (rate limits)
 
 
 def needs_rewrite(v: "Verdict") -> bool:
     """Below the pass mark, or citing an id that doesn't exist -- a made-up
     id is disqualifying however well the rest scores."""
+    if not v.judged:
+        return False  # nothing to act on; asking the writer again would not help
     return v.score < PASS_SCORE or bool(v.invalid_ids)
 
 
@@ -348,30 +351,24 @@ class Pipeline:
                 f"VALUES FOR THE CITED IDS:\n{json.dumps(shown, default=str)}"
             )
 
-        # Batches that fit the input limit (rather than dropping notes, which
-        # would leave picks unjudged -- see Challenges Faced).
-        symbols, batch = list(blocks), []
-        batches = []
-        for s in symbols:
-            if batch and estimate_tokens("\n\n".join(blocks[x] for x in batch + [s])) > N4_BUDGET:
-                batches.append(batch)
-                batch = []
-            batch.append(s)
-        if batch:
-            batches.append(batch)
-
-        for batch in batches:
-            # Always its own call, never folded into the N3 prompt, even on the same provider.
-            out, used = self.llm.complete_json(
-                step="n4_judge", system=N4_SYSTEM, user="\n\n".join(blocks[s] for s in batch), schema=N4_SCHEMA
-            )
-            judged_by.update({s: used.used() for s in batch})
-            raw = {v["symbol"]: v for v in out["verdicts"]}
-            for s in batch:
-                r, g = raw.get(s, {}), groundings[s]
-                total, parts = score_from_parts(r, g)
-                verdicts[s] = Verdict(s, total, parts, list(r.get("unsupported", [])), g.ok, g.invalid,
-                                      note=None if r else "The judge returned no verdict for this note")
+        # One note per call: a small request fits every provider's per-minute
+        # limit, and one failure costs one score instead of a whole batch.
+        for s in blocks:
+            g = groundings[s]
+            try:
+                # Always its own call, never folded into the N3 prompt, even on the same provider.
+                out, used = self.llm.complete_json(step="n4_judge", system=N4_SYSTEM, user=blocks[s], schema=N4_SCHEMA)
+            except AllProvidersFailed as e:
+                # Keep the note, flagged as not judged, instead of failing the whole run.
+                verdicts[s] = Verdict(s, 0, {k: 0 for k in SCORE_CAPS}, [], g.ok, g.invalid, True,
+                                      "Not judged: every AI provider was unavailable (rate limits)", judged=False)
+                self.emit({"event": "judge_failed", "symbol": s, "message": str(e)})
+                continue
+            judged_by[s] = used.used()
+            r = {v["symbol"]: v for v in out["verdicts"]}.get(s, {})
+            total, parts = score_from_parts(r, g)
+            verdicts[s] = Verdict(s, total, parts, list(r.get("unsupported", [])), g.ok, g.invalid,
+                                  note=None if r else "The judge returned no verdict for this note")
         return {"verdicts": verdicts, "judged_by": judged_by}
 
     def route(self, state: State) -> str:
@@ -427,7 +424,7 @@ class Pipeline:
                 "note": state["writeups"].get(symbol, ""),
                 # Signals are listed by code so a fired signal always appears, even if the note skipped it.
                 "signals": fired,
-                "judge_score": verdict.score, "score_parts": verdict.parts,
+                "judge_score": verdict.score if verdict.judged else None, "score_parts": verdict.parts,
                 "unsupported_claims": verdict.unsupported, "invalid_citations": verdict.invalid_ids,
                 "low_confidence": low,
                 "judge_note": verdict.note,

@@ -50,6 +50,10 @@ class LLMConfig(BaseModel):
     retries_per_provider: int = Field(default=2, ge=0, le=10)
     backoff_base_seconds: float = Field(default=2.0, ge=0)
     timeout_seconds: int = Field(default=60, gt=0)
+    # When every provider is rate limited, wait this long (the provider's own
+    # hint if it gave one) and try once more, but never longer than the max.
+    rate_limit_max_wait_seconds: float = Field(default=60, ge=0)
+    rate_limit_default_wait_seconds: float = Field(default=20, ge=0)
     offline_model: str = "ollama:llama3.1"
     mock_fixtures_dir: str = "engine/tests/fixtures/llm"
 

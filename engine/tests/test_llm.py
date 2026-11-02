@@ -186,7 +186,8 @@ def test_disabled_providers_are_skipped():
 
 
 def test_all_failing_raises_with_every_attempt_listed():
-    router, _, sleeps = make_router({"gemini": [HttpError(429)], "mistral": [HttpError(429)], "groq": [HttpError(500)]})
+    router, _, sleeps = make_router({"gemini": [HttpError(429)], "mistral": [HttpError(429)], "groq": [HttpError(500)]},
+                                    config=make_config(rate_limit_max_wait_seconds=0))
     with pytest.raises(AllProvidersFailed) as e:
         run(router)
     assert e.value.step == "n2_rank"
@@ -272,3 +273,62 @@ def test_health_reports_mode_and_each_provider(monkeypatch):
     assert body["status"] == "ok" and body["mode"] == "live"
     assert body["providers"] == {"gemini": "disabled (auth failed)", "groq": "disabled (no key)",
                                  "mistral": "disabled (no key)", "ollama": "disabled (not running)"}
+
+
+# ---- waiting out a rate limit ----
+
+def test_retry_after_is_read_from_the_error_text_and_header():
+    from engine.llm.router import retry_after
+
+    assert retry_after(HttpError(429, "Rate limit reached. Please try again in 12.5s.")) == 12.5
+    assert retry_after(HttpError(429, "Please retry in 1m30s")) == 90
+    assert retry_after(HttpError(429, "'retryDelay': '34s'")) == 34
+    assert retry_after(HttpError(429, "slow down")) is None
+    e = HttpError(429)
+    e.response = type("R", (), {"headers": {"retry-after": "7"}})()
+    assert retry_after(e) == 7
+
+
+def test_when_every_provider_is_rate_limited_it_waits_once_then_succeeds():
+    router, chats, sleeps = make_router({
+        "gemini": [HttpError(429, "try again in 5s"), "ok"], "mistral": [HttpError(429, "try again in 9s")],
+        "groq": [HttpError(429, "try again in 3s")]})
+    r = run(router)
+    assert r.provider == "gemini" and sleeps == [4]  # the shortest hint (3s) + 1s
+    assert chats["gemini"].calls == 2 and chats["mistral"].calls == 1  # second pass starts again in chain order
+
+
+def test_it_only_waits_once():
+    router, chats, sleeps = make_router({p: [HttpError(429, "try again in 2s")] for p in ("gemini", "mistral", "groq")})
+    with pytest.raises(AllProvidersFailed):
+        run(router)
+    assert sleeps == [3] and all(c.calls == 2 for c in chats.values())
+
+
+def test_a_wait_longer_than_the_cap_is_not_taken():
+    router, chats, sleeps = make_router({p: [HttpError(429, "try again in 600s")] for p in ("gemini", "mistral", "groq")})
+    with pytest.raises(AllProvidersFailed):
+        run(router)
+    assert sleeps == [] and all(c.calls == 1 for c in chats.values())
+
+
+def test_a_non_rate_limit_failure_is_not_retried_on_the_second_pass():
+    router, chats, sleeps = make_router({
+        "gemini": [HttpError(429, "try again in 1s"), "ok"], "mistral": [HttpError(401, "invalid api key")],
+        "groq": [HttpError(429, "try again in 1s"), "ok"]})
+    assert run(router).provider == "gemini"
+    assert chats["mistral"].calls == 1
+
+
+def test_a_daily_quota_is_skipped_for_the_next_calls():
+    router, chats, _ = make_router({
+        "gemini": [HttpError(429, "Quota exceeded for metric requests per day")], "mistral": ["ok"]})
+    assert run(router).provider == "mistral"
+    assert run(router).provider == "mistral"
+    assert chats["gemini"].calls == 1  # not asked again
+
+
+def test_an_empty_answer_gets_one_more_try_from_the_same_provider():
+    router, chats, _ = make_router({"gemini": ["", "fine"]})
+    r = run(router)
+    assert r.provider == "gemini" and chats["gemini"].calls == 2

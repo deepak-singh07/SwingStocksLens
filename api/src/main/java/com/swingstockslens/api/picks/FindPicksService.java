@@ -126,8 +126,13 @@ public class FindPicksService {
                     ready.put("model", event.path("model").isNull() ? null : event.path("model").asString());
                     ready.put("fallback_reason", event.path("fallback_reason").isNull() ? null : event.path("fallback_reason").asString());
                     ctx.emit("pick_ready", ready);
-                    ctx.emit("judge_score", Map.of("symbol", symbol, "score", event.path("judge_score").asInt(),
-                            "retried", retried.contains(symbol)));
+                    if (event.path("judge_score").isNull()) {
+                        ctx.emit("error", Map.of("message", symbol + ": saved without a judge score (AI providers were rate limited)",
+                                "fatal", false));
+                    } else {
+                        ctx.emit("judge_score", Map.of("symbol", symbol, "score", event.path("judge_score").asInt(),
+                                "retried", retried.contains(symbol)));
+                    }
                 }
                 case "done" -> result[0] = event.path("result");
                 case "error" -> throw new EngineClient.EngineException(

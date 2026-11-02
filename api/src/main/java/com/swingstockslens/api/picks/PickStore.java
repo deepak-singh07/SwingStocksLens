@@ -107,7 +107,7 @@ public class PickStore {
                 RETURNING id
                 """).params(runId, symbol, mode, pick.path("rank").asInt(), asOf.toString(), entry, target, stop, window,
                 text(pick, "note"), plan, text(pick, "reason"), text(pick, "sector"),
-                json.writeValueAsString(pick.path("signals")), pick.path("judge_score").asInt(),
+                json.writeValueAsString(pick.path("signals")), pick.path("judge_score").isNull() ? null : pick.path("judge_score").asInt(),
                 json.writeValueAsString(pick.path("score_parts")), json.writeValueAsString(pick.path("unsupported_claims")),
                 pick.path("low_confidence").asBoolean() ? 1 : 0, text(pick, "judge_note"),
                 text(pick, "provider"), text(pick, "model"), text(pick, "fallback_reason")).query(Long.class).single();

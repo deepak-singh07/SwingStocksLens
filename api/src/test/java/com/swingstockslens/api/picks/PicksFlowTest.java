@@ -153,6 +153,21 @@ class PicksFlowTest {
     }
 
     @Test
+    void a_pick_the_judge_could_not_score_is_saved_with_no_score() throws Exception {
+        String unjudged = pickReady("AAA", 1).replace("\"judge_score\":82", "\"judge_score\":null")
+                .replace("\"low_confidence\":false", "\"low_confidence\":true");
+        stub.research = body -> List.of(unjudged, DONE);
+
+        JobService.Job job = find.start("swing", null);
+        awaitJob(job.id());
+
+        assertThat(jobs.get(job.id()).status()).isEqualTo("done");
+        Map<String, Object> pick = store.picks(null, job.runId()).get(0);
+        assertThat(pick.get("judgeScore")).isNull();
+        assertThat(pick.get("lowConfidence")).isEqualTo(true);
+    }
+
+    @Test
     void a_failed_run_is_resumed_and_only_the_missing_stocks_are_researched() throws Exception {
         stub.research = body -> List.of(pickReady("AAA", 1), "{\"event\":\"error\",\"message\":\"boom\"}");
         JobService.Job first = find.start("swing", null);
