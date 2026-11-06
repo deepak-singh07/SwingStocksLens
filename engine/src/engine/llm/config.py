@@ -7,7 +7,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-PROVIDERS = ("gemini", "groq", "mistral", "ollama")
+PROVIDERS = ("deepseek", "gemini", "groq", "mistral", "ollama")
 STEPS = ("n1_summary", "n2_rank", "n3_writeup", "n4_judge")
 
 ENGINE_ROOT = Path(__file__).resolve().parents[3]  # .../engine
@@ -35,6 +35,9 @@ class StepConfig(BaseModel):
     temperature: float = Field(default=0.0, ge=0, le=2)
     # Reasoning models (gpt-oss, Gemini) spend part of this on thinking before they answer.
     max_tokens: int = Field(default=8192, ge=256)
+    # DeepSeek's thinking mode is on by default and its reasoning is billed as
+    # output, so it is off unless a step asks for it. Other providers ignore it.
+    thinking: bool = False
 
     @field_validator("chain")
     @classmethod

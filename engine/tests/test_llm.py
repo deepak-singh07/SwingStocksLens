@@ -59,7 +59,8 @@ def make_config(**over):
     return LLMConfig.model_validate(base)
 
 
-ENV = {"GEMINI_API_KEY": "gem-secret-key", "GROQ_API_KEY": "groq-secret-key", "MISTRAL_API_KEY": "mis-secret-key"}
+ENV = {"GEMINI_API_KEY": "gem-secret-key", "GROQ_API_KEY": "groq-secret-key", "MISTRAL_API_KEY": "mis-secret-key",
+       "DEEPSEEK_API_KEY": "ds-secret-key"}
 
 
 def make_router(scripts, config=None, env=None):
@@ -71,7 +72,7 @@ def make_router(scripts, config=None, env=None):
         sleeps.append(seconds)
 
     registry = ProviderRegistry(env=dict(ENV if env is None else env), ollama_probe=lambda url: False)
-    router = Router(config or make_config(), registry, sleep=sleep, build=lambda p, m, t, temp, e, mt: chats[p])
+    router = Router(config or make_config(), registry, sleep=sleep, build=lambda p, m, t, temp, e, mt, th: chats[p])
     return router, chats, sleeps
 
 
@@ -85,8 +86,13 @@ def run(router, step="n2_rank", **kw):
 def test_default_config_file_is_valid():
     cfg = load_config(env={})
     assert all(step.max_tokens >= 4096 for step in cfg.steps.values())
-    assert cfg.mode == "live" and cfg.chain_for("n1_summary")[0] == ("groq", "openai/gpt-oss-20b")
+    assert cfg.mode == "live" and cfg.chain_for("n1_summary")[0] == ("deepseek", "deepseek-flash")
     assert cfg.steps["n3_writeup"].temperature == 0.3 and cfg.steps["n4_judge"].temperature == 0
+    # Cheap model for the bulk steps, a different and stronger one as the judge, free providers behind them.
+    assert cfg.chain_for("n3_writeup")[0] == ("deepseek", "deepseek-flash")
+    assert cfg.chain_for("n4_judge")[:2] == [("deepseek", "deepseek-v4-pro"), ("deepseek", "deepseek-flash")]
+    assert all(("groq", "openai/gpt-oss-120b") in cfg.chain_for(step) for step in ("n2_rank", "n3_writeup", "n4_judge"))
+    assert not any(step.thinking for step in cfg.steps.values())  # DeepSeek's thinking is billed as output
 
 
 def test_llm_mode_env_overrides_and_offline_uses_the_offline_model():
@@ -133,9 +139,33 @@ def test_missing_key_disables_that_provider_with_one_warning_and_never_logs_valu
 def test_every_provider_class_builds_without_network():
     env = {**ENV, "OLLAMA_BASE_URL": "http://localhost:11434"}
     names = {p: type(build_chat_model(p, m, 10, 0.3, env)).__name__ for p, m in
-             (("gemini", "gemini-flash-latest"), ("groq", "openai/gpt-oss-20b"), ("mistral", "mistral-small-latest"),
-              ("ollama", "llama3.1"))}
-    assert names == {"gemini": "ChatGoogleGenerativeAI", "groq": "ChatGroq", "mistral": "ChatMistralAI", "ollama": "ChatOllama"}
+             (("deepseek", "deepseek-flash"), ("gemini", "gemini-flash-latest"), ("groq", "openai/gpt-oss-20b"),
+              ("mistral", "mistral-small-latest"), ("ollama", "llama3.1"))}
+    assert names == {"deepseek": "ChatDeepSeek", "gemini": "ChatGoogleGenerativeAI", "groq": "ChatGroq",
+                     "mistral": "ChatMistralAI", "ollama": "ChatOllama"}
+
+
+def test_deepseek_thinking_is_off_unless_a_step_turns_it_on_and_the_key_is_not_in_the_repr():
+    env = {"DEEPSEEK_API_KEY": "ds-secret-key"}
+    off = build_chat_model("deepseek", "deepseek-flash", 10, 0, env, 4096)
+    on = build_chat_model("deepseek", "deepseek-flash", 10, 0, env, 4096, True)
+    assert off.extra_body == {"thinking": {"type": "disabled"}}
+    assert on.extra_body == {"thinking": {"type": "enabled"}}
+    assert off.api_base == "https://api.deepseek.com"
+    assert "ds-secret-key" not in repr(off) and "ds-secret-key" not in str(off.openai_api_key)
+
+
+def test_deepseek_without_a_key_is_disabled_and_its_key_is_scrubbed_from_errors():
+    reg = ProviderRegistry(env={"DEEPSEEK_API_KEY": "  "}, ollama_probe=lambda url: False)
+    assert reg.status["deepseek"] == "disabled (no key)"
+    reg = ProviderRegistry(env={"DEEPSEEK_API_KEY": "ds-secret-key"}, ollama_probe=lambda url: False)
+    assert reg.status["deepseek"] == "enabled" and "ds-secret-key" in reg.secrets()
+
+
+def test_deepseek_insufficient_balance_is_treated_like_a_rejected_key():
+    assert classify(HttpError(402, "Insufficient Balance")) == "auth"
+    assert classify(HttpError(429, "rate limit")) == "rate_limit"
+    assert classify(HttpError(503, "server overloaded")) == "server_error"
 
 
 # ---------- router rules ----------
@@ -271,8 +301,9 @@ def test_health_reports_mode_and_each_provider(monkeypatch):
     monkeypatch.setattr(router_module, "_router", router)
     body = TestClient(main.app).get("/engine/health").json()
     assert body["status"] == "ok" and body["mode"] == "live"
-    assert body["providers"] == {"gemini": "disabled (auth failed)", "groq": "disabled (no key)",
-                                 "mistral": "disabled (no key)", "ollama": "disabled (not running)"}
+    assert body["providers"] == {"deepseek": "disabled (no key)", "gemini": "disabled (auth failed)",
+                                 "groq": "disabled (no key)", "mistral": "disabled (no key)",
+                                 "ollama": "disabled (not running)"}
 
 
 # ---- waiting out a rate limit ----

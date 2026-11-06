@@ -77,8 +77,11 @@ def classify(exc: BaseException) -> str:
     if status == 429 or "ratelimit" in name or "resourceexhausted" in name or "rate limit" in msg or "quota" in msg \
             or "resource_exhausted" in msg:
         return "rate_limit"
-    if status in (401, 403) or "authentication" in name or "permissiondenied" in name or "api key not valid" in msg \
-            or "invalid api key" in msg or "invalid_api_key" in msg or "unauthorized" in msg:
+    # 402 is DeepSeek's "insufficient balance": like a rejected key it needs the
+    # user, so the provider is switched off until the engine restarts.
+    if status in (401, 402, 403) or "authentication" in name or "permissiondenied" in name \
+            or "api key not valid" in msg or "invalid api key" in msg or "invalid_api_key" in msg \
+            or "unauthorized" in msg or "insufficient balance" in msg:
         return "auth"
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in name or "timed out" in msg:
         return "timeout"
@@ -189,7 +192,7 @@ class Router:
             meta: dict = {}
             try:
                 chat = self._build(provider, model, cfg.timeout_seconds, cfg.steps[step].temperature, self.registry.env,
-                                   cfg.steps[step].max_tokens)
+                                   cfg.steps[step].max_tokens, cfg.steps[step].thinking)
                 async with asyncio.timeout(cfg.timeout_seconds * 2):
                     if stream:
                         text, agg = "", None

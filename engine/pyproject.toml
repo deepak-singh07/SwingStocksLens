@@ -27,6 +27,7 @@ dependencies = [
     "langchain-ollama>=1.1.0",
     "pyyaml>=6.0.3",
     "yfinance>=1.0",
+    "langchain-deepseek>=1.0",
 ]
 
 [dependency-groups]

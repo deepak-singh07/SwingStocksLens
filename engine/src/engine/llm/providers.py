@@ -8,9 +8,12 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 log = logging.getLogger("engine.llm")
 
-KEY_VARS = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY"}
-LABELS = {"gemini": "Gemini", "groq": "Groq", "mistral": "Mistral", "ollama": "Ollama"}
+KEY_VARS = {
+    "deepseek": "DEEPSEEK_API_KEY", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY",
+}
+LABELS = {"deepseek": "DeepSeek", "gemini": "Gemini", "groq": "Groq", "mistral": "Mistral", "ollama": "Ollama"}
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEEPSEEK_URL = "https://api.deepseek.com"
 
 ENABLED = "enabled"
 NO_KEY = "disabled (no key)"
@@ -19,12 +22,22 @@ UNREACHABLE = "disabled (not running)"
 
 
 def build_chat_model(
-    provider: str, model: str, timeout: int, temperature: float = 0.0, env: dict | None = None, max_tokens: int = 8192
+    provider: str, model: str, timeout: int, temperature: float = 0.0, env: dict | None = None, max_tokens: int = 8192,
+    thinking: bool = False,
 ) -> BaseChatModel:
     """One LangChain chat model per provider. The SDKs' own retries are off
     (max_retries=0): the router does the retrying so it can tell a rate limit
-    from a server error."""
+    from a server error. `thinking` is honoured by DeepSeek, whose thinking
+    mode is on by default and billed as output; the other providers ignore it."""
     env = os.environ if env is None else env
+    if provider == "deepseek":
+        from langchain_deepseek import ChatDeepSeek
+
+        return ChatDeepSeek(
+            model=model, api_key=env.get(KEY_VARS["deepseek"]), api_base=env.get("DEEPSEEK_BASE_URL") or DEEPSEEK_URL,
+            temperature=temperature, timeout=timeout, max_retries=0, max_tokens=max_tokens,
+            extra_body={"thinking": {"type": "enabled" if thinking else "disabled"}},
+        )
     if provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
 
