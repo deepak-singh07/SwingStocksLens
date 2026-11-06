@@ -1,22 +1,51 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { MODE_LABEL, nice, pct, rupees } from "../format";
+import { capClaims, glanceOf, refNumbers } from "../notes";
 import type { PickDetail } from "../types";
+import { Evidence } from "./Evidence";
 import { StatusBadge } from "./Lists";
-import { Chip, Markdown } from "./Markdown";
+import { Note } from "./Markdown";
 import { PriceChart } from "./PriceChart";
 
 const PARTS: Record<string, string> = { evidence: "Evidence", logic: "Logic", plan: "Plan", check: "Check", risks: "Risks" };
 const CAPS: Record<string, number> = { evidence: 35, logic: 25, plan: 20, check: 10, risks: 10 };
 
-/** The stock detail page: chart, thesis with evidence chips, plan, outcome, feedback. */
+/**
+ * The stock detail page, short first: a summary card, the plan and the chart are
+ * always visible; the full note, the evidence behind it and the reviewer's
+ * scores open on demand.
+ */
 export function PickView({ pickId, refreshKey }: { pickId: number; refreshKey: number }) {
   const [pick, setPick] = useState<PickDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [active, setActive] = useState<string[]>([]);
+  const [allClaims, setAllClaims] = useState(false);
 
   useEffect(() => {
+    setActive([]);
+    setAllClaims(false);
+    setNoteOpen(false);
+    setEvidenceOpen(false);
     api.pick(pickId).then(setPick).catch((e) => setError(e.message));
   }, [pickId, refreshKey]);
+
+  const refs = useMemo(() => refNumbers(pick?.thesis ?? null), [pick?.thesis]);
+  const values = useMemo(
+    () => new Map((pick?.evidence ?? []).flatMap((e) => e.cites).map((c) => [c.id, c.value] as const)),
+    [pick?.evidence],
+  );
+  const glance = useMemo(() => glanceOf(pick?.thesis ?? null), [pick?.thesis]);
+
+  // Clicking a point's "i" opens the evidence table and brings the first of its rows into view.
+  useEffect(() => {
+    const n = active.length > 0 ? refs.get(active[0]) : undefined;
+    if (n != null && evidenceOpen) {
+      document.getElementById(`ref-${n}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [active, evidenceOpen, refs]);
 
   if (error) return <p className="bad">{error}</p>;
   if (!pick) return <p className="muted">Loading…</p>;
@@ -26,7 +55,12 @@ export function PickView({ pickId, refreshKey }: { pickId: number; refreshKey: n
     await api.feedback(pick.id, next);
     setPick({ ...pick, rating: next === 0 ? null : next });
   };
-  const cites = pick.evidence.flatMap((e) => e.cites);
+  const cite = (ids: string[]) => {
+    setActive(ids);
+    setEvidenceOpen(true);
+  };
+  const claims = pick.unsupported ?? [];
+  const capped = capClaims(claims);
 
   return (
     <div className="pick">
@@ -54,8 +88,27 @@ export function PickView({ pickId, refreshKey }: { pickId: number; refreshKey: n
         </p>
       )}
 
-      <section className="panel">
-        <PriceChart symbol={pick.symbol} entry={pick.entry} target={pick.target} stop={pick.stop} pickDate={pick.pickDate} />
+      <section className="panel glance">
+        <h3>At a glance</h3>
+        {pick.thesis ? (
+          <dl className="glance-list">
+            {glance.bull && <div><dt className="ok">Why it could move</dt><dd>{glance.bull}</dd></div>}
+            {glance.bear && <div><dt className="bad">Evidence against</dt><dd>{glance.bear}</dd></div>}
+            {glance.watch && <div><dt>What to watch</dt><dd>{glance.watch}</dd></div>}
+          </dl>
+        ) : (
+          <p className="muted">No note was written for this pick.</p>
+        )}
+        {pick.signals && pick.signals.length > 0 && (
+          <p className="tags">
+            {pick.signals.map((s) => (
+              <span key={s.name} className={`tag${s.warning ? " tag-warn" : ""}`} title={s.warning ? "A warning signal" : "A fired signal"}>
+                {s.name.replace(/_/g, " ").toLowerCase()}
+              </span>
+            ))}
+          </p>
+        )}
+        {pick.reason && <p className="muted">Ranked because: {pick.reason}</p>}
       </section>
 
       <section className="panel plan">
@@ -69,41 +122,26 @@ export function PickView({ pickId, refreshKey }: { pickId: number; refreshKey: n
         <p className="muted">Levels are set by the app from the closing price on the pick date, not by the AI.</p>
       </section>
 
-      {pick.signals && pick.signals.length > 0 && (
-        <section className="panel">
-          <h3>Signals</h3>
-          <ul className="signals">
-            {pick.signals.map((s) => (
-              <li key={s.name} className={s.warning ? "warn" : ""}>
-                <b>{s.name.replace(/_/g, " ").toLowerCase()}</b>{s.warning ? " (warning)" : ""}
-                <span className="chips">{s.evidence_ids.map((id) => <Chip key={id} id={id} />)}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
       <section className="panel">
-        <h3>Thesis</h3>
-        {pick.thesis ? <Markdown text={pick.thesis} cites={cites} /> : <p className="muted">No note was written for this pick.</p>}
+        <PriceChart symbol={pick.symbol} entry={pick.entry} target={pick.target} stop={pick.stop} pickDate={pick.pickDate} />
       </section>
 
-      {pick.evidence.length > 0 && (
-        <section className="panel">
-          <h3>Evidence behind each claim</h3>
-          <ul className="claims">
-            {pick.evidence.map((e, i) => (
-              <li key={i}>
-                <p>{e.claim}</p>
-                <div className="chips">{e.cites.map((c) => <Chip key={c.id} id={c.id} value={c.value} />)}</div>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {pick.thesis && (
+        <details className="panel" open={noteOpen} onToggle={(e) => setNoteOpen((e.target as HTMLDetailsElement).open)}>
+          <summary><b>Full note</b> <span className="muted">· click an "i" to see the evidence behind a point</span></summary>
+          <Note text={pick.thesis} values={values} onCite={cite} />
+        </details>
       )}
 
-      <section className="panel">
-        <h3>Review</h3>
+      {refs.size > 0 && (
+        <Evidence refs={refs} values={values} active={active} open={evidenceOpen} onToggle={setEvidenceOpen} />
+      )}
+
+      <details className="panel">
+        <summary>
+          <b>Review</b>{" "}
+          <span className="muted">{pick.judgeScore != null ? `· judge ${pick.judgeScore}/100` : "· not scored"}</span>
+        </summary>
         {pick.scoreParts && (
           <ul className="parts">
             {Object.entries(pick.scoreParts).map(([k, v]) => (
@@ -111,17 +149,24 @@ export function PickView({ pickId, refreshKey }: { pickId: number; refreshKey: n
             ))}
           </ul>
         )}
-        {pick.unsupported && pick.unsupported.length > 0 && (
+        {claims.length > 0 && (
           <>
             <p><b>Claims the reviewer could not support:</b></p>
-            <ul>{pick.unsupported.map((u, i) => <li key={i}>{u}</li>)}</ul>
+            <ul className="claims-short">
+              {(allClaims ? claims : capped.shown).map((u, i) => <li key={i}>{u}</li>)}
+            </ul>
+            {capped.hidden > 0 && (
+              <button className="link" onClick={() => setAllClaims(!allClaims)}>
+                {allClaims ? "Show fewer" : `Show all ${claims.length} (${capped.hidden} more, full wording)`}
+              </button>
+            )}
           </>
         )}
         <p className="muted">
           Written by {pick.provider ? `${pick.provider} · ${pick.model}` : "no model (note was declined)"}
           {pick.fallbackReason ? ` (first choice failed: ${pick.fallbackReason})` : ""}.
         </p>
-      </section>
+      </details>
 
       <section className="panel">
         <h3>Outcome</h3>
