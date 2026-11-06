@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .announcements import EvidenceStore
 from .cases import CaseStore
+from .config import settings
 from .features import feature_id
 from .llm import LLM, AllProvidersFailed, LLMRefused
 from .outcomes import STOP_MULT, TARGET_MULT, WINDOW_DAYS
@@ -24,6 +25,7 @@ from .signals import SIGNALS
 # numbers and announcement text it is handed, and must cite each claim by id.
 
 CANDIDATES = 25
+NOTE_WORDS = 300  # the length the write-up is asked to keep to
 MIN_PICKS, MAX_PICKS = 5, 10
 PASS_SCORE = 60
 # Max input tokens per step, from the HLD. Tokens are estimated, not
@@ -95,6 +97,87 @@ def extract_claims(text: str) -> list[dict]:
     return claims
 
 
+# ---------- short citation ids ----------
+# The model cites with short aliases ([m7] for a measurement, [e2] for an
+# announcement) instead of the full ids ([M:ABC:return_6m_pct]). A long id costs
+# ~12 tokens and is repeated in the note and again in the judge's input; an alias
+# costs 2-3. Code expands the aliases straight after the note is written, so
+# grounding, storage and the report only ever see the full ids.
+
+_SHORT = re.compile(r"\[([me]\d+)\]")
+_BARE = re.compile(r"\[?\b([me]\d+)\b\]?")
+
+
+@dataclass
+class Aliases:
+    full: dict[str, str] = field(default_factory=dict)  # "m7" -> "M:ABC:return_6m_pct"
+    short: dict[str, str] = field(default_factory=dict)  # "M:ABC:return_6m_pct" -> "m7"
+    short_form: bool = True  # False: the "alias" of every id is the id itself (the switch is off)
+
+    def add(self, prefix: str, full_id: str) -> None:
+        if full_id not in self.short:
+            alias = f"{prefix}{sum(1 for a in self.full if a[0] == prefix) + 1}"
+            self.full[alias], self.short[full_id] = full_id, alias
+
+
+def build_aliases(symbol: str, stock: dict, short: bool = True) -> Aliases:
+    """Deterministic for a stock, so the writer, the judge and a rewrite all
+    agree on what [m7] means. With short=False every id stands for itself, so
+    the whole pipeline behaves as it did before short ids (the settings switch
+    ENGINE_SHORT_CITATION_IDS=false)."""
+    aliases = Aliases(short_form=short)
+    ids = [("m", feature_id(symbol, name)) for name, value in stock["features"].items() if value is not None]
+    ids += [("e", i) for i in [e["id"] for e in stock["evidence"]] + list(stock["peer_events"])
+            + list(stock["events_near_move_start"])]
+    for prefix, full_id in ids:
+        if short:
+            aliases.add(prefix, full_id)
+        else:
+            aliases.full[full_id] = aliases.short[full_id] = full_id
+    return aliases
+
+
+def judge_value(full_id: str, value, aliases: Aliases):
+    """What the judge is shown for a cited id. Under a short alias the id no
+    longer says what it is, so the name goes with the value; otherwise the id
+    (the dictionary key) already carries it."""
+    if not aliases.short_form:
+        return value
+    parts = full_id.split(":")
+    return f"{':'.join(parts[2:])} = {value}" if full_id.startswith("M:") else f"{parts[1]} {parts[2]}: {value}"
+
+
+def expand_aliases(text: str, aliases: Aliases, symbol: str) -> str:
+    """[m7] -> [M:ABC:return_6m_pct]. An alias the stock doesn't have becomes an
+    id that cannot exist, so grounding flags it like any made-up citation.
+    Full ids (a model that ignored the short form) pass through untouched."""
+    def one(match):
+        full = aliases.full.get(match.group(1))
+        return f"[{full}]" if full else f"[M:{symbol}:?{match.group(1)}]"
+    return _SHORT.sub(one, text)
+
+
+def compress_aliases(text: str, aliases: Aliases) -> str:
+    return _CITE.sub(lambda m: f"[{aliases.short[m.group(1)]}]" if m.group(1) in aliases.short else m.group(0), text)
+
+
+def humanize(text: str, aliases: Aliases) -> str:
+    """A judge's remark that names [m7] or e2 -> the measurement or announcement
+    it stands for, so nothing the reader sees is a code."""
+    def one(match):
+        full = aliases.full.get(match.group(1))
+        if not full:
+            return match.group(0)
+        return full.split(":", 2)[2] if full.startswith("M:") else " ".join(full.split(":")[1:3])
+    return _BARE.sub(one, text)
+
+
+def shown_id(invalid_id: str) -> str:
+    """An unknown alias is stored as M:ABC:?m99; the writer should be told m99."""
+    parts = invalid_id.split(":", 2)
+    return parts[2].lstrip("?") if len(parts) == 3 and parts[0] == "M" and parts[2].startswith("?") else invalid_id
+
+
 def plan_levels(entry: float, mode: str) -> dict:
     """Entry, target and stop come from code, never from the model."""
     return {
@@ -145,14 +228,26 @@ N2_SYSTEM = _SYSTEM_COMMON + (
     f" Pick the {MIN_PICKS}-{MAX_PICKS} stocks most likely to move 10-20% in the mode's window, one short reason each. "
     "Prefer a mix across sector themes over many stocks from one theme. Use only stocks from the list."
 )
-N3_SYSTEM = _SYSTEM_COMMON + (
-    " Write a concise markdown research note on ONE stock with exactly these sections: "
-    "'## Why it could move 10-20%', '## Cause and effect', '## Evidence against', '## What to watch'. "
-    "Every sentence that states a fact MUST end with one or more citation tags in square brackets using ONLY "
-    "ids from the data, each id in its own brackets, like [M:ABC:pe][E:ABC:2026-10-03:1]. "
-    "Do not cite an id that is not in the data. If a measurement you want is not listed, it is unknown: say so "
-    "rather than guess. Do not state entry, target or stop prices (the app adds them). Do not recommend buying."
-)
+def n3_system(short_ids: bool = True) -> str:
+    example = ("(like [m3] for a measurement, [e1] for an announcement), each id in its own brackets, like [m3][e1]. "
+               if short_ids else
+               "(like [M:ABC:pe] for a measurement, [E:ABC:2026-10-03:1] for an announcement), each id in its own "
+               "brackets, like [M:ABC:pe][E:ABC:2026-10-03:1]. ")
+    return _SYSTEM_COMMON + (
+        f" Write a markdown research note on ONE stock, about {NOTE_WORDS} words in all, with exactly these sections "
+        "in this order: '## Why it could move 10-20%', '## Cause and effect', '## Evidence against', "
+        "'## What to watch'. "
+        "Start every section with one sentence that sums it up on its own (the app shows these as the summary), then "
+        "at most three short supporting sentences or bullets; 'Cause and effect' is three sentences at most. "
+        "Every sentence that states a fact MUST end with one or two citation tags in square brackets, using ONLY the "
+        "ids in the data " + example +
+        "Never repeat a number you have already given in an earlier section: refer back to it in words. "
+        "Do not cite an id that is not in the data. If a measurement you want is not listed, it is unknown: say so "
+        "rather than guess. Do not state entry, target or stop prices (the app adds them). Do not recommend buying."
+    )
+
+
+N3_SYSTEM = n3_system(True)
 N4_SYSTEM = _SYSTEM_COMMON + (
     " You are a strict judge of research notes. For each note, score: evidence (0-35: claims backed by the cited "
     "values shown to you), logic (0-25), plan (0-20: specific, usable conditions to watch), check (0-10: says how "
@@ -194,17 +289,22 @@ def _round(v):
     return round(v, 2) if isinstance(v, float) else v
 
 
-def _stock_block(symbol: str, stock: dict, with_ids: bool) -> str:
+def _stock_block(symbol: str, stock: dict, aliases: "Aliases | None") -> str:
     lines = [f"## {symbol}  signals: {', '.join(stock['signals']) or 'none'}"]
     for name, value in stock["features"].items():
         if value is not None:
-            tag = f"[{feature_id(symbol, name)}] " if with_ids else ""
+            tag = f"[{aliases.short[feature_id(symbol, name)]}] " if aliases else ""
             lines.append(f"{tag}{name} = {_round(value)}")
     return "\n".join(lines)
 
 
-def _evidence_lines(stock: dict) -> list[str]:
-    return [f"[{e['id']}] ({e['date']}, {e['type']}) {e['text']}" for e in stock["evidence"]]
+def _evidence_lines(stock: dict, aliases: Aliases) -> list[str]:
+    return [f"[{aliases.short[e['id']]}] ({e['date']}, {e['type']}) {e['text']}" for e in stock["evidence"]]
+
+
+def _event_lines(event_ids: list[str], aliases: Aliases) -> list[str]:
+    """An alias alone would hide whose announcement it is, so the company and date stay."""
+    return [f"[{aliases.short[i]}] {' '.join(i.split(':')[1:3])}" for i in event_ids]
 
 
 def valid_ids_for(symbol: str, stock: dict, prepared: dict) -> set[str]:
@@ -247,11 +347,12 @@ class Pipeline:
     emit: Callable[[dict], None] = lambda event: None
     extra_notes: list = field(default_factory=list)
     max_picks: int = MAX_PICKS
+    short_ids: bool = True  # the model cites with [m7]-style aliases (settings.short_citation_ids)
 
     # N1 ---------------------------------------------------------------
     def n1_summary(self, state: State) -> State:
         prepared, candidates = state["prepared"], state["candidates"]
-        render = lambda syms: "\n\n".join(_stock_block(s, prepared["stocks"][s], False) for s in syms)
+        render = lambda syms: "\n\n".join(_stock_block(s, prepared["stocks"][s], None) for s in syms)
         kept, dropped = fit_to_budget(candidates, render, N1_BUDGET)
         notes = list(state.get("notes", []))
         if dropped:
@@ -297,11 +398,15 @@ class Pipeline:
         reasons = {r["symbol"]: r["reason"] for r in state["ranked"]}
         for symbol in state["to_write"]:
             stock = prepared["stocks"][symbol]
-            user = [_stock_block(symbol, stock, True), "", "Announcements:", *(_evidence_lines(stock) or ["(none on file)"])]
+            aliases = build_aliases(symbol, stock, self.short_ids)
+            user = [_stock_block(symbol, stock, aliases), "", "Announcements:",
+                    *(_evidence_lines(stock, aliases) or ["(none on file)"])]
             if stock["peer_events"]:
-                user += ["", "Recent positive announcements by sector peers (cite these ids):", *stock["peer_events"]]
+                user += ["", "Recent positive announcements by sector peers (cite these ids):",
+                         *_event_lines(stock["peer_events"], aliases)]
             if stock["events_near_move_start"]:
-                user += ["", f"Announcements near when the move began ({stock['move_start']}):", *stock["events_near_move_start"]]
+                user += ["", f"Announcements near when the move began ({stock['move_start']}):",
+                         *_event_lines(stock["events_near_move_start"], aliases)]
             if stock.get("similar_cases"):
                 user += ["", "Similar past picks and how they ended (context only; do not cite or quote them):",
                          *(f"- {c['outcome']} (case score {c['case_score']:.0f}), signals: {', '.join(c['signals']) or 'none'}"
@@ -319,7 +424,8 @@ class Pipeline:
                 self.emit({"event": "text_reset", "symbol": s} if chunk is None else {"event": "text", "symbol": s, "text": chunk})
 
             try:
-                writeups[symbol], used = self.llm.stream_text(step="n3_writeup", system=N3_SYSTEM, user="\n".join(user), on_text=on_text)
+                text, used = self.llm.stream_text(step="n3_writeup", system=n3_system(self.short_ids), user="\n".join(user), on_text=on_text)
+                writeups[symbol] = expand_aliases(text, aliases, symbol)  # from here on only full ids
                 writers[symbol] = used.used()
             except (LLMRefused, AllProvidersFailed) as e:
                 writeups[symbol] = ""
@@ -334,7 +440,7 @@ class Pipeline:
         pending = list(state["to_write"])
         judged_by = dict(state.get("judged_by", {}))
 
-        groundings, blocks = {}, {}
+        groundings, blocks, aliases_by = {}, {}, {}
         for symbol in pending:
             text, stock = writeups.get(symbol, ""), prepared["stocks"][symbol]
             if not text:  # the model declined to write it: nothing to judge
@@ -342,11 +448,14 @@ class Pipeline:
                 continue
             valid = valid_ids_for(symbol, stock, prepared)
             g = groundings[symbol] = check_grounding(text, valid)
+            aliases = aliases_by[symbol] = build_aliases(symbol, stock, self.short_ids)
             values = {feature_id(symbol, n): _round(v) for n, v in stock["features"].items() if v is not None}
             values.update({e["id"]: e["text"] for e in stock["evidence"]})
-            shown = {i: values[i] for i in g.cited if i in values}
+            # The judge reads the short form too: a shorter note and a shorter value list.
+            shown = {aliases.short[i]: judge_value(i, values[i], aliases)
+                     for i in g.cited if i in values and i in aliases.short}
             blocks[symbol] = (
-                f"### {symbol}\nNOTE:\n{text}\n\nCODE CHECK: cited ids that do not exist: {g.invalid or 'none'}; "
+                f"### {symbol}\nNOTE:\n{compress_aliases(text, aliases)}\n\nCODE CHECK: cited ids that do not exist: {g.invalid or 'none'}; "
                 f"factual-looking sentences with no citation: {g.uncited_sentences}\n"
                 f"VALUES FOR THE CITED IDS:\n{json.dumps(shown, default=str)}"
             )
@@ -367,7 +476,8 @@ class Pipeline:
             judged_by[s] = used.used()
             r = {v["symbol"]: v for v in out["verdicts"]}.get(s, {})
             total, parts = score_from_parts(r, g)
-            verdicts[s] = Verdict(s, total, parts, list(r.get("unsupported", [])), g.ok, g.invalid,
+            unsupported = [humanize(u, aliases_by[s]) for u in r.get("unsupported", [])]
+            verdicts[s] = Verdict(s, total, parts, unsupported, g.ok, g.invalid,
                                   note=None if r else "The judge returned no verdict for this note")
         return {"verdicts": verdicts, "judged_by": judged_by}
 
@@ -386,7 +496,7 @@ class Pipeline:
             v = state["verdicts"][s]
             reasons = []
             if v.invalid_ids:
-                reasons.append(f"you cited ids that do not exist: {', '.join(v.invalid_ids)}")
+                reasons.append(f"you cited ids that do not exist: {', '.join(shown_id(i) for i in v.invalid_ids)}")
             if not v.grounding_ok and not v.invalid_ids:
                 reasons.append("no claim carried a citation")
             reasons += [f"unsupported: {u}" for u in v.unsupported]
@@ -467,6 +577,7 @@ def run_research(
     emit: Callable[[dict], None] = lambda event: None,
     case_store: CaseStore | None = None,
     max_picks: int = MAX_PICKS,
+    short_ids: bool | None = None,
 ) -> dict:
     """Shortlist in, judged research notes out. Steps A-E (numbers, signals,
     graph, pre-score cut to 25, retrieval) are plain code; then the LLM
@@ -484,6 +595,7 @@ def run_research(
     if not candidates:
         return {"as_of": as_of.isoformat(), "mode": mode, "picks": [], "themes": {}, "notes": notes + ["Nothing to research"],
                 "candidates_considered": 0}
-    pipeline = Pipeline(llm=llm, mode=mode, emit=emit, extra_notes=notes, max_picks=max(1, max_picks))
+    pipeline = Pipeline(llm=llm, mode=mode, emit=emit, extra_notes=notes, max_picks=max(1, max_picks),
+                        short_ids=settings.short_citation_ids if short_ids is None else short_ids)
     final = pipeline.build().invoke({"prepared": prepared, "scores": scores, "candidates": candidates, "notes": []})
     return final["result"]

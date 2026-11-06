@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     # sync covers the most-traded stocks and later ones carry on; the
     # backfill command (python -m engine.backfill) has no limit.
     annual_fetch_max_seconds: int = 600
+    # The write-up model cites with short ids ([m7]) that code expands again. Set
+    # ENGINE_SHORT_CITATION_IDS=false to give it the full ids, as before.
+    short_citation_ids: bool = True
 
     def model_post_init(self, __context) -> None:
         if self.duckdb_path is None:

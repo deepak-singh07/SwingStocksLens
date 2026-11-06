@@ -6,7 +6,8 @@ import pytest
 from engine.announcements import AnnouncementRecord, EvidenceStore
 from engine.llm import AllProvidersFailed, Attempt, LLMResult
 from engine.pipeline import (
-    PASS_SCORE, check_grounding, fit_to_budget, plan_levels, run_research, score_from_parts,
+    N3_SYSTEM, PASS_SCORE, build_aliases, check_grounding, compress_aliases, expand_aliases, fit_to_budget, humanize,
+    plan_levels, run_research, score_from_parts, shown_id,
 )
 
 from test_announcements import FakeEmbedding
@@ -244,3 +245,130 @@ def test_similar_past_cases_reach_the_write_up_prompt(world, tmp_path):
     llm = FakeLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")})
     run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1}, case_store=cases)
     assert "Similar past picks" in llm.write_calls["AAA"][0] and "loss (case score 68" in llm.write_calls["AAA"][0]
+
+
+# ---------- short citation ids ----------
+
+
+def test_alias_helpers_round_trip_and_unknown_aliases_become_invalid_ids():
+    stock = {"features": {"close": 110.0, "pe": None, "return_1m_pct": 5.0},
+             "evidence": [{"id": "E:AAA:2026-10-29:1", "date": "2026-10-29", "type": "Results", "text": "x"}],
+             "peer_events": ["E:BBB:2026-10-30:2"], "events_near_move_start": ["E:AAA:2026-10-29:1"]}
+    a = build_aliases("AAA", stock)
+    # blank measurements get no alias; an announcement listed twice gets one
+    assert a.full == {"m1": "M:AAA:close", "m2": "M:AAA:return_1m_pct", "e1": "E:AAA:2026-10-29:1", "e2": "E:BBB:2026-10-30:2"}
+
+    text = "Up well. [m1][m2] News. [e2]"
+    full = expand_aliases(text, a, "AAA")
+    assert full == "Up well. [M:AAA:close][M:AAA:return_1m_pct] News. [E:BBB:2026-10-30:2]"
+    assert compress_aliases(full, a) == text
+    assert expand_aliases("x [M:AAA:close]", a, "AAA") == "x [M:AAA:close]"  # a full id passes through
+    assert expand_aliases("x [m99]", a, "AAA") == "x [M:AAA:?m99]"  # an alias the stock lacks cannot be a real id
+    assert humanize("[m2] is stale and e2 is not shown", a) == "return_1m_pct is stale and BBB 2026-10-30 is not shown"
+    assert shown_id("M:AAA:?m99") == "m99" and shown_id("E:AAA:2099-01-01:9") == "E:AAA:2099-01-01:9"
+
+
+class AliasLLM(FakeLLM):
+    """Writes its notes with the short id the prompt gave `close` ({close} in a draft)."""
+
+    def __init__(self, drafts, **kw):
+        super().__init__({}, **kw)
+        self.drafts, self.judge_inputs = drafts, []
+
+    def complete_json(self, *, step, system, user, schema):
+        if "verdicts" in schema["properties"]:
+            self.judge_inputs.append(user)
+        return super().complete_json(step=step, system=system, user=user, schema=schema)
+
+    def stream_text(self, *, step, system, user, on_text):
+        self.models.append(step)
+        symbol = re.search(r"^## (\w+)", user, re.M).group(1)
+        calls = self.write_calls.setdefault(symbol, [])
+        calls.append(user)
+        alias = re.search(r"\[(m\d+)\] close = ", user).group(1)
+        drafts = self.drafts[symbol]
+        text = drafts[min(len(calls) - 1, len(drafts) - 1)].replace("{close}", alias)
+        on_text(text)
+        return text, _used(step)
+
+
+GOOD_SHORT = "## Why it could move 10-20%\nPrice closed well above its recent range this week. [{close}]\n"
+
+
+def test_the_model_cites_with_short_ids_and_everything_after_sees_full_ids(world):
+    con, store, as_of = world
+    llm = AliasLLM({s: [GOOD_SHORT] for s in ("AAA", "BBB", "CCC")}, rank=["AAA", "BBB", "CCC"])
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1})
+
+    prompt = llm.write_calls["AAA"][0]
+    assert "[M:AAA:" not in prompt and "E:AAA:" not in prompt  # the writer is shown aliases only
+    assert re.search(r"\[m\d+\] close = 110.0", prompt) and re.search(r"\[e1\] \(", prompt)
+    assert "[m3]" in N3_SYSTEM and "300 words" in N3_SYSTEM  # the short form and the length limit are asked for
+
+    pick = next(p for p in result["picks"] if p["symbol"] == "AAA")
+    assert "[M:AAA:close]" in pick["note"] and pick["claims"][0]["ids"] == ["M:AAA:close"]
+    assert pick["claims"][0]["values"] == {"M:AAA:close": 110.0}
+    assert pick["invalid_citations"] == [] and pick["judge_score"] == 100
+
+    judged = next(x for x in llm.judge_inputs if "### AAA" in x)
+    assert "M:AAA:" not in judged and re.search(r"\[m\d+\]", judged)  # the judge reads aliases and alias-keyed values
+    # ...but is still told what each cited value is, so it can check a claim against the right measurement
+    assert re.search(r'"m\d+": "close = 110.0"', judged)
+
+
+def test_an_alias_the_stock_does_not_have_is_a_made_up_citation_and_the_rewrite_is_told_so(world):
+    con, store, as_of = world
+    bad = "The company won a big order recently from a customer. [m999]\n"
+    llm = AliasLLM({"AAA": [bad, GOOD_SHORT], "BBB": [GOOD_SHORT], "CCC": [GOOD_SHORT]}, rank=["AAA", "BBB", "CCC"])
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1})
+
+    assert len(llm.write_calls["AAA"]) == 2
+    assert "cited ids that do not exist: m999" in llm.write_calls["AAA"][1] and "?m999" not in llm.write_calls["AAA"][1]
+    aaa = next(p for p in result["picks"] if p["symbol"] == "AAA")
+    assert aaa["invalid_citations"] == [] and not aaa["low_confidence"]
+
+
+# ---------- the short-ids switch ----------
+
+
+class RecordingLLM(FakeLLM):
+    """A FakeLLM that also keeps the write-up's system prompt and what the judge was shown."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.systems, self.judge_inputs = [], []
+
+    def complete_json(self, *, step, system, user, schema):
+        if "verdicts" in schema["properties"]:
+            self.judge_inputs.append(user)
+        return super().complete_json(step=step, system=system, user=user, schema=schema)
+
+    def stream_text(self, *, step, system, user, on_text):
+        self.systems.append(system)
+        return super().stream_text(step=step, system=system, user=user, on_text=on_text)
+
+
+def test_with_the_switch_off_the_model_sees_and_writes_full_ids_as_before(world):
+    from engine.pipeline import n3_system
+
+    con, store, as_of = world
+    llm = RecordingLLM({s: [_good(s)] for s in ("AAA", "BBB", "CCC")}, rank=["AAA", "BBB", "CCC"])
+    result = run_research(con, store, llm, "swing", as_of, {"AAA": 1, "BBB": 1, "CCC": 1}, short_ids=False)
+
+    prompt = llm.write_calls["AAA"][0]
+    assert "[M:AAA:close] close = 110.0" in prompt and not re.search(r"\[m\d+\]", prompt)
+    assert "[M:ABC:pe]" in llm.systems[0] and "[m3]" not in llm.systems[0]
+    assert llm.systems[0] == n3_system(False) and "300 words" in llm.systems[0]
+
+    pick = next(p for p in result["picks"] if p["symbol"] == "AAA")
+    assert pick["claims"][0]["ids"] == ["M:AAA:close"] and pick["invalid_citations"] == [] and pick["judge_score"] == 100
+    judged = next(x for x in llm.judge_inputs if "### AAA" in x)
+    assert "[M:AAA:close]" in judged and '"M:AAA:close": 110.0' in judged  # the id is the key, so no name is added
+
+
+def test_the_setting_defaults_to_short_ids_and_can_be_turned_off(monkeypatch):
+    from engine.config import Settings
+
+    assert Settings().short_citation_ids is True
+    monkeypatch.setenv("ENGINE_SHORT_CITATION_IDS", "false")
+    assert Settings().short_citation_ids is False

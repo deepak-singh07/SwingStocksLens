@@ -555,3 +555,140 @@ in a throwaway script; they were not yet confirmed by pressing Find Picks in the
   all-time-high screen would be for old stocks. Fetching more years fixes it.
 - **No Nifty data yet** (unchanged): the pre-score used to rank the shortlist is
   still the placeholder (1-week return, or the average of ROCE and ROE).
+
+## DeepSeek as the paid first choice
+
+The free tiers' rate limits kept stopping live runs (Gemini's daily quota gone,
+Mistral returning 429 on every call, Groq alone unable to cover writing, rewriting
+and judging). A paid DeepSeek key is the fix, with the free providers kept behind it.
+
+**Decisions**
+
+- **Cheapest model for the bulk, a stronger one only as the judge.** DeepSeek's
+  pricing page (read 2 Nov 2026) lists two current models: `deepseek-flash`
+  (about $0.15 per million input tokens and $0.60 per million output off-peak, double
+  at peak) and `deepseek-v4-pro` (about 4.4 times that). Summaries, ranking and
+  write-ups use flash. The judge uses v4-pro: it reads a few thousand tokens and
+  answers in a few hundred, so the extra cost is pennies, and the plan's own
+  weakness (a judge that is the same model as the writer) goes away. The judge's
+  chain falls back to flash, then to the free providers.
+- **Thinking mode is off.** It is on by default at DeepSeek and its reasoning is
+  billed as output tokens. A per-step `thinking: true` in `llm.yaml` turns it on.
+- **The free providers stay in every chain**, after DeepSeek, so a missing key, an
+  empty balance or an outage degrades to the old behaviour instead of failing.
+- **An empty balance disables DeepSeek until the engine restarts.** DeepSeek
+  answers HTTP 402 "Insufficient Balance"; like a rejected key, retrying cannot
+  help, so the router treats it as an auth failure and moves on.
+- **The key lives only in `engine/.env`** (gitignored, read only by the engine, and
+  already scrubbed from error text by the router). I did not encrypt it: the engine
+  has to read it in plain text at runtime, so encryption would need a second secret
+  stored next to it and would add nothing.
+- **JSON mode is not used.** The prompts already ask for one JSON object and the
+  parser plus retry handles fences and blank answers; DeepSeek's JSON mode can
+  return blank content, which the existing "empty answer" retry already covers.
+
+**Not verified yet**
+
+- Model names and prices come from DeepSeek's docs page (fetched, not tested with
+  a key). A smoke test (`scratchpad/deepseek_smoke.py`) lists the account's models
+  and makes a few tiny calls once a key is in `.env`.
+- Real cost per run is unmeasured. A rough estimate (about 150k input and 30k
+  output tokens on flash, plus the judge on v4-pro) is a few cents, but token use is
+  recorded per call and not yet stored or summed.
+
+## Shorter reports: fewer tokens, less on screen
+
+One live run used about 65,000 tokens and the report page was a wall of numbers:
+a note with about 40 citation chips (each showing a name and a value), followed by
+an "Evidence behind each claim" section that repeated every sentence and every chip,
+with the same figures (117.48%, 16.14%) appearing three or four times.
+
+**What was done**
+
+- **Short citation ids.** The model now writes `[m7]` / `[e2]` instead of
+  `[M:LAURUSLABS:down_from_52w_high_pct]`, and code turns them back into the full
+  ids as soon as the note arrives, so grounding, storage and the report are
+  unchanged. The judge is shown the short form too, with its values keyed by alias.
+  Measured on six real stocks (a standard tokenizer, so the numbers are a proxy for
+  DeepSeek's): the write-up prompt is 31% smaller (927 to 641 tokens on average) and
+  25 citation tags cost 75 tokens instead of 353. An alias a stock doesn't have is
+  turned into an id that cannot exist, so it counts as a made-up citation and forces
+  the rewrite like any other. Full ids still pass through if a fallback model
+  ignores the short form. Announcement lines keep the company and date next to the
+  alias, because the id alone used to carry that.
+- **A tight note format.** About 300 words (first 180, raised to 300 so the notes keep
+  enough reasoning for the judge's logic and plan scores), each section opens with one
+  sentence that stands alone, at most three supporting sentences, one or two citations per sentence,
+  and never repeat a number already given. The same four headings are kept, so
+  nothing that reads the note breaks.
+- **Judge remarks are made readable.** Any alias the judge mentions is replaced with
+  the measurement or announcement it stands for before it is stored.
+- **A page that opens short.** The pick page shows a summary card (the opening
+  sentence of "Why it could move", "Evidence against" and "What to watch", plus the
+  fired signals), then the plan and chart. The full note and the review are collapsed.
+  Citations are numbered footnotes; a click opens a single evidence table, grouped
+  (price, trend, momentum, volume, valuation, sector, announcements) with each
+  measurement once. The duplicate evidence section and the chips are gone.
+
+**Not verified yet**
+
+- The saving on the model's *output* (a shorter note, no repeats) depends on how
+  closely each model keeps to 300 words; only the input-side saving was measured. A
+  live run will show the real total, and token use per step is still not recorded.
+- The summary card takes the first sentence of each section. A model that ignores
+  the format gives a weaker card (it falls back to the note's first sentence).
+- The new page was type-checked and built and its helpers were checked on a sample
+  note, but it has not been looked at in a browser. Old picks (long ids, long notes)
+  use the same page.
+- An existing weakness this doesn't touch: the lists of peer announcements shown to the
+  writer carry only the company and date, not the announcement text, so the judge
+  cannot check claims about them (it flagged exactly that on the LAURUSLABS report).
+
+**Follow-up: what short ids could cost, and the safeguards added**
+
+Shortening ids changes what the models see, so it can change quality, not just size.
+Three things were found and handled:
+
+- **The judge lost the names.** Shown `m7: 117.48` it could still match a number but
+  could not tell whether the sentence and the measurement were the same thing, which
+  the 35-point evidence score depends on. It is now shown `m7: "return_6m_pct = 117.48"`
+  (about 6 more tokens per cited value), and announcements as "COMPANY date: text".
+- **A switch to undo it.** `ENGINE_SHORT_CITATION_IDS=false` (default true) gives the
+  writer and the judge the full ids again, with the matching prompt and no code paths
+  skipped, so if live runs show more invalid citations or lower judge scores the old
+  behaviour is one setting away. It is tested in both positions.
+- **Longer notes.** The limit went from about 180 to about 300 words, with up to three
+  supporting sentences per section, because a very short note can score lower on the
+  judge's logic and plan parts and trigger more rewrites (each rewrite repeats the
+  write-up and the judge call).
+
+How to tell whether it helped: compare a live run with the 65,000-token one on invalid
+citations, judge scores, number of rewrites and total tokens. None of that has been
+measured with real models yet; only fake ones.
+
+**Follow-up: a crisper full note and a shorter review (display only)**
+
+The numbered footnotes in the full note read badly (a run of small numbers after
+every sentence). The model's note is unchanged (about 300 words); only what the
+page shows changed:
+
+- **Crisp view by default.** At most 3 points per section (2 for "Cause and effect"),
+  the lead sentence in bold, each point cut to about 28 words, preferably at a clause
+  ("..., which ...") so it still reads as a sentence, otherwise with an ellipsis.
+  "Show full wording" restores every sentence the model wrote, uncut.
+- **No numbers in the text.** Each point ends with a small "i". Hover lists the
+  measurements behind it with their values; click opens the Evidence table and
+  highlights those rows. The Evidence table itself is unchanged.
+- **The review is capped at about 180 words.** The reviewer's "claims it could not
+  support" were the long part: each is shortened to about 30 words and the list is
+  held to 180 words in total, with "Show all" for the full wording. I read "make it
+  180 only" as a word cap on the review text; the score bars are unchanged.
+- **A splitter flaw found while checking this.** A model that puts the tags after the
+  full stop ("... high. [M:X:pe] Next sentence.") would have had each tag attached to
+  the next sentence, so a point's "i" would show the wrong sources. The splitter now
+  moves such tags back in front of the stop. The engine's own grounding check
+  (`_sentences` in `pipeline.py`) still splits that style the old way: it affects how
+  many sentences count as uncited, not the validity check of the ids, and the real
+  notes so far put the tags before the full stop. Left as is, noted here.
+- **Not seen in a browser.** The page was type-checked, built, and the trimming logic
+  was run on a note shaped like the LAURUSLABS report; I have not looked at it rendered.

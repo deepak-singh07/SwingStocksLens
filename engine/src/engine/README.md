@@ -96,8 +96,8 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   sample of all stocks. Writes a results table and a plain-language report to
   `data/backtest/`. Run with `uv run python -m engine.backtest`.
 - **`llm/`** — everything that talks to a model. `config/llm.yaml` says which
-  provider and model answers each step (Gemini, Groq, Mistral, Ollama, free
-  tiers) and what to fall back to; nothing is hard-coded. `router.py` walks
+  provider and model answers each step (DeepSeek first, paid and cheap;
+  Gemini, Groq, Mistral and Ollama as free fallbacks) and what to fall back to; nothing is hard-coded. `router.py` walks
   the chain: a timeout or server error is retried with 2s/4s waits, a rate
   limit moves on at once, a rejected key disables that provider until
   restart, and a provider with no key (or Ollama not running) is skipped.
@@ -116,7 +116,13 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   LangGraph. Code cuts the shortlist to 25 first, sets entry/target/stop
   prices itself, checks that every claim cites a number or announcement that
   really exists, and lists every fired signal whether or not the model
-  mentioned it.
+  mentioned it. The model cites with short ids (`[m7]`, `[e2]`) and code
+  expands them to the full ids straight away, which saves tokens in the note
+  and again in the judge's input (the judge is still told what each cited value is
+  called; ENGINE_SHORT_CITATION_IDS=false switches the short ids off); the note is
+  asked to stay around 300 words
+  and to open each section with a sentence that stands alone (the app's
+  summary card is made from those sentences).
 - **`main.py`** — the web server. Exposes `/engine/health` (is it running?)
   `/engine/sync` (go fetch the latest data, now including sectors and
   announcements) and `/engine/prepare` (numbers, signals and evidence for a
