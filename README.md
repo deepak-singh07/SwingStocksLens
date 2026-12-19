@@ -12,9 +12,7 @@ It is a research aid, not investment advice or an automated trading system.
 - `api/` — Spring Boot service for query execution, saved runs and picks, and
   the browser API.
 - `web/` — React browser application.
-- `Swing Setup Scanner — Project Plan.md` — original product plan.
 - `Query-Driven Stock Research Agent — HLD.md` — system design.
-- `Challenges Faced.md` — development history and current limitations.
 
 ## Run locally
 
@@ -94,6 +92,3 @@ npm run build
 - The live LLM workflow has only limited manual testing; model quality,
   provider quotas, and fallback behavior remain practical constraints.
 - No CI workflow or project license is currently included.
-
-See [Challenges Faced.md](./Challenges%20Faced.md) for limitations and
-development notes.
