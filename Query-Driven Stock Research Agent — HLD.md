@@ -10,19 +10,75 @@ downloads market and company data, filters stocks with editable rules, and
 generates cited research notes with configurable language-model providers.
 It does not place trades and is not investment advice.
 
-```text
-React + Vite browser
-        │ /api/*
-        ▼
-Spring Boot API ─────── SQLite (jobs, runs, picks)
-   │       │
-   │       └─────────── DuckDB (read-only market data)
-   │ /engine/*
-   ▼
-Python FastAPI engine ─ DuckDB (sync writes, research reads)
-   ├─────────────────── ChromaDB (announcement evidence, past-pick cases)
-   └─────────────────── NSE / Yahoo Finance / configured LLM providers
+```mermaid
+flowchart LR
+    Web["React + Vite<br/>Browser"]
+    API["Spring Boot API<br/>Queries, jobs, saved picks"]
+    Engine["Python FastAPI<br/>Sync, features, research"]
+    SQLite[("SQLite<br/>Jobs, runs, picks, citations")]
+    DuckDB[("DuckDB<br/>Prices, fundamentals, daily metrics")]
+    Chroma[("ChromaDB<br/>Announcement evidence, past-pick cases")]
+    NSE["NSE data feeds"]
+    Yahoo["Yahoo Finance"]
+    LLM["Configured LLM providers"]
+
+    Web -->|"HTTP /api/*"| API
+    API -->|"202 responses, status, SSE events"| Web
+    API -->|"Read-only query and chart reads"| DuckDB
+    API <-->|"Application records"| SQLite
+    API -->|"Internal POST /engine/*"| Engine
+    Engine -->|"Sync writes; research reads"| DuckDB
+    Engine <-->|"Retrieve evidence/cases; upsert cases"| Chroma
+    Engine -->|"Prices, filings, actions, sectors, announcements"| NSE
+    Engine -->|"Annual statements"| Yahoo
+    Engine -->|"Summaries, ranking, writing, judging"| LLM
 ```
+
+### User-action flow
+
+```mermaid
+flowchart TD
+    User["User selects a browser action"] --> Web["React + Vite"]
+    Web -->|"POST action"| API["Spring Boot job coordinator"]
+    API -->|"202 job ID; status and SSE updates"| Web
+    API --> Action{"Action"}
+
+    Action -->|"Sync Market Data"| Sync["Python /engine/sync"]
+    Sync -->|"Fetch"| NSE["NSE"]
+    NSE -->|"Prices, filings, actions, sectors, announcements"| Sync
+    Sync -->|"Fetch annual statements"| Yahoo["Yahoo Finance"]
+    Yahoo --> Sync
+    Sync -->|"Write source data; rebuild daily_metrics"| DuckDB[("DuckDB")]
+    Sync -->|"Summary and progress"| API
+
+    Action -->|"Find Swing / Recovery"| Query["Run mode queries on daily_metrics"]
+    Query -->|"Read-only"| DuckDB
+    Query -->|"Save run and shortlist"| SQLite[("SQLite")]
+    SQLite -->|"Shortlist loaded by API"| API
+    API -->|"POST symbols, query hits, as-of date"| Research["Python /engine/research"]
+    Research -->|"Read as-of prices and company data"| DuckDB
+    Research -->|"Retrieve announcements and similar cases"| Chroma[("ChromaDB")]
+    Research --> Rank["Build features/signals; code-rank top 25 candidates"]
+    Rank --> LLM["LangGraph: N1 summary → N2 rank → N3 cited note → N4 Judge"]
+    LLM --> Providers["Configured LLM providers"]
+    Providers --> LLM
+    LLM -->|"Stream text and per-pick events"| API
+    API -->|"Save each pick and its citations"| SQLite
+
+    Action -->|"Check Past Picks"| Check["Compare open picks with later prices"]
+    Check -->|"Read later price bars"| DuckDB
+    Check -->|"Read open picks; save outcomes"| SQLite
+    SQLite -->|"Unsynced outcomes loaded by API"| API
+    API -->|"POST eligible outcomes"| Cases["Python /engine/cases/update"]
+    Cases -->|"Upsert eligible cases"| Chroma
+    Cases -->|"Sync result"| API
+```
+
+The browser talks only to Spring Boot. The API returns a job ID immediately
+and streams job progress and research events to the browser. During Find,
+Spring Boot saves the query shortlist before calling the engine; each pick is
+saved as its event arrives. Check Past Picks saves outcomes in SQLite before
+sending eligible cases to ChromaDB, so a failed case sync can be retried.
 
 In development, Vite serves the browser and proxies API requests to Spring
 Boot. Docker Compose runs all three services, exposes the browser on port
@@ -145,11 +201,15 @@ After price ingestion, sync attempts to:
 5. Refresh available NSE sector assignments and ingest recent announcement
    summaries into ChromaDB.
 
-Failures in optional corporate-action, fundamentals, Yahoo, sector, or
-announcement steps are reported in the sync summary and retried on a later
-sync; a recent missing price file stops the price sync. The first announcement
-check is limited to the configured recent window (90 days by default), not
-the full price-history period.
+Optional-step failures are reported in the sync summary. Fundamentals and
+announcement checks retry from their last successful check dates, Yahoo fetches
+are tracked per symbol, and sector assignments are attempted on each sync.
+Corporate-action failures are not retried for the same date range by normal
+sync: it fetches actions only for newly downloaded price dates and does not
+persist a failed range. Use `engine.backfill` with an explicit date range to
+retry historical corporate actions. A recent missing price file stops the
+price sync. The first announcement check is limited to the configured recent
+window (90 days by default), not the full price-history period.
 
 `engine.backfill` can retrieve older prices, refresh annual figures, and fetch
 historical corporate actions for an explicit date range. It and normal sync

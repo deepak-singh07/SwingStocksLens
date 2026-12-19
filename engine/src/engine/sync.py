@@ -183,7 +183,8 @@ def sync_market_data(
             summary.corporate_actions_applied = apply_adjustments(con, actions)
         except Exception as e:
             # Prices for this run are already saved; a corporate-actions
-            # hiccup shouldn't throw that away. It's retried on the next sync.
+            # hiccup shouldn't throw that away. Retrying this date range
+            # requires an explicit backfill; normal sync only fetches new days.
             summary.corporate_actions_error = str(e)
 
     # Fundamentals run on their own clock (filings trickle in year-round,
