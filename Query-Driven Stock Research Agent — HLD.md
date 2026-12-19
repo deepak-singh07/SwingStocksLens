@@ -101,6 +101,20 @@ provider directly.
 
 ## Persistent data
 
+The application separates three storage workloads rather than keeping every
+record in one database:
+
+| Store | Data stored | Why this store is used |
+| --- | --- | --- |
+| DuckDB | Market and company source data, price history, corporate actions, and derived `daily_metrics` used for screens and research. | Embedded analytical database suited to large time-series scans, joins, and window calculations. Python maintains the market file; Spring Boot reads it read-only for queries and charts. |
+| SQLite | Jobs, runs, shortlists, picks, citations, feedback, and outcome status. | Embedded transactional relational database suited to durable app records and small row-level updates. WAL allows API reads while background jobs write. |
+| ChromaDB | Vectorized announcement text and eligible closed-pick case descriptions with searchable metadata. | Persistent vector store used for semantic similarity retrieval. It is a research context index, not the authoritative store for runs or outcomes; those remain in SQLite. |
+
+Data flows between these stores only for specific purposes: the engine
+prepares market facts from DuckDB, the API persists application decisions in
+SQLite, and selected announcement text and closed-pick cases are indexed in
+ChromaDB for retrieval during later research.
+
 ### DuckDB: market data
 
 The Python engine creates and maintains these tables in `market.duckdb`:
