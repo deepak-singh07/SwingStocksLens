@@ -1,6 +1,10 @@
+from io import BytesIO
 from datetime import date, timedelta
+from unittest.mock import patch
 
-from engine.backtest import Candidate, format_report, replay_dates, run_backtest, summarize
+import pytest
+
+from engine.backtest import ApiShortlistProvider, Candidate, format_report, replay_dates, run_backtest, summarize
 from engine.ranking import code_score
 
 START = date(2026, 1, 5)  # a Monday
@@ -33,6 +37,26 @@ def test_replay_dates_are_one_per_week_and_leave_room_for_the_window():
 def test_replay_dates_respect_start_and_end():
     days = _weekdays(30)
     assert replay_dates(days, days[5], days[10], window=5) == [days[5], days[10]]
+
+
+def test_api_shortlist_provider_uses_read_only_historical_endpoint():
+    response = BytesIO(
+        b'[{"symbol":"AAA","queriesPassed":["M1","M3"],"preScore":8.0}]'
+    )
+    with patch("engine.backtest.urllib.request.urlopen", return_value=response) as urlopen:
+        candidates = ApiShortlistProvider("http://localhost:8080/")("swing", START)
+
+    request = urlopen.call_args.args[0]
+    assert request.full_url == "http://localhost:8080/api/backtest/shortlists/swing?asOf=2026-01-05"
+    assert request.get_method() == "GET"
+    assert candidates == [Candidate("AAA", 2)]
+
+
+def test_api_shortlist_provider_rejects_job_response():
+    response = BytesIO(b'{"jobId":1,"runId":2}')
+    with patch("engine.backtest.urllib.request.urlopen", return_value=response):
+        with pytest.raises(ValueError, match="expected a list"):
+            ApiShortlistProvider()("swing", START)
 
 
 def test_code_score_rewards_multi_hits_and_signals_and_penalises_warnings():
@@ -70,8 +94,8 @@ def test_backtest_labels_picks_shortlist_and_universe(con):
 
 
 def test_costs_are_subtracted_from_decided_picks_only(con):
-    days = _weekdays(30)
-    _seed(con, "WIN", [100.0] + [100.0 + i * 5 for i in range(1, 30)], days)
+    days = _weekdays(45)
+    _seed(con, "WIN", [100.0] + [100.0 + i * 5 for i in range(1, len(days))], days)
     rows = run_backtest(con, lambda m, d: [Candidate("WIN", 1)], modes=("swing",), top_n=1, universe_sample=0, cost_pct=0.25)
     win = next(r for r in rows if r.group == "picks")
     assert win.status == "win" and round(win.return_pct, 6) == 9.75

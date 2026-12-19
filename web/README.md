@@ -6,10 +6,12 @@ to `http://localhost:8080`.
 
 ## What you can do
 
-- **Four buttons:** Sync Market Data, Find Swing Picks, Find Recovery Picks,
-  Check Past Picks. They are disabled while a job runs (even after a page
-  reload), and a stale-data warning ("Data is 3 days old. Sync first?") appears
-  before a Find run.
+- **Four actions:** the home page highlights Find Swing Picks and Find
+  Recovery Picks, with Sync Market Data and Check Past Picks as secondary
+  actions. They are disabled while a job runs (even after a page reload), and
+  a stale-data warning ("Data is 3 days old. Sync first?") appears before a
+  Find run. The header includes the SwingStocksLens magnifier mark and data
+  freshness.
 - **Live view of a job:** the step it is on, the shortlist size, each note as it
   is written, and every pick as it is saved with its judge score and which AI
   model wrote it.

@@ -1,7 +1,7 @@
-from datetime import date
+from datetime import date, timedelta
 
 from engine import db
-from engine.backfill import MAX_CONSECUTIVE_MISSING, backfill_prices
+from engine.backfill import MAX_CONSECUTIVE_MISSING, backfill_corporate_actions, backfill_prices
 from engine.bhavcopy import BhavcopyUnavailable, PriceRow
 from engine.corporate_actions import CorporateAction
 from engine.holidays import HolidayCalendar
@@ -142,6 +142,39 @@ def test_new_splits_in_the_filled_stretch_are_looked_up_and_applied(con, tmp_pat
     closes = dict(con.execute("SELECT date, close FROM daily_prices").fetchall())
     assert closes[date(2026, 1, 8)] == 10.0
     assert closes[date(2026, 1, 9)] == 100.0
+
+
+def test_historical_actions_are_fetched_in_chunks_and_applied_once(con):
+    ex_date = date(2017, 1, 5)
+    _hold(con, day=ex_date - timedelta(days=1), close=100.0)
+    con.execute(
+        "INSERT INTO daily_prices (symbol, date, open, high, low, close, volume) "
+        "VALUES ('ABC', ?, 100, 100, 100, 100, 1000)",
+        [ex_date],
+    )
+    split = CorporateAction("ABC", ex_date, "split", 0.1, "From Rs 10 Per Share To Rs 1 Per Share")
+    actions = Actions([split])
+
+    fetched, applied = backfill_corporate_actions(
+        con, actions, date(2016, 12, 20), date(2017, 7, 1),
+    )
+    fetched_again, applied_again = backfill_corporate_actions(
+        con, actions, date(2016, 12, 20), date(2017, 7, 1),
+    )
+
+    assert fetched == 1 and applied == 1
+    assert fetched_again == 1 and applied_again == 0
+    assert len(actions.calls) == 4
+    before = con.execute(
+        "SELECT close, adj_factor FROM daily_prices WHERE symbol='ABC' AND date=?",
+        [ex_date - timedelta(days=1)],
+    ).fetchone()
+    after = con.execute(
+        "SELECT close, adj_factor FROM daily_prices WHERE symbol='ABC' AND date=?",
+        [ex_date],
+    ).fetchone()
+    assert before == (10.0, 0.1)
+    assert after == (100.0, 1.0)
 
 
 def test_nothing_to_anchor_on_when_no_prices_are_stored(con, tmp_path):

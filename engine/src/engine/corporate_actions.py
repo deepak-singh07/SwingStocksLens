@@ -9,18 +9,21 @@ import duckdb
 
 # "Bonus N:M" = N new shares for every M held. Pre-ex-date prices get
 # multiplied by M/(N+M) so they're comparable to the post-bonus share count.
-_BONUS_RE = re.compile(r"Bonus\s+(\d+)\s*:\s*(\d+)", re.IGNORECASE)
+_BONUS_RE = re.compile(r"Bonus\s*[-:]?\s*(\d+)\s*:\s*(\d+)", re.IGNORECASE)
 
 # Covers both a split ("From Rs 10/- Per Share To Rs 2/- Per Share", face
 # value shrinks, share count grows) and a consolidation/reverse-split (face
 # value grows, share count shrinks) with the same formula: pre-ex-date
 # prices get multiplied by new_face/old_face.
 _FACE_VALUE_RE = re.compile(
-    r"From\s+R[se]\.?\s*([\d.]+)\s*/?-?\s*Per\s+Share\s+To\s+R[se]\.?\s*([\d.]+)",
+    r"From\s+R[se]\.?\s*(\d+(?:\.\d+)?)\s*/?-?\s*Per\s+Share\s+To\s+R[se]\.?\s*(\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 
-_DIVIDEND_RE = re.compile(r"Dividend\s+Rs\.?\s*([\d.]+)\s*Per\s+Share", re.IGNORECASE)
+_DIVIDEND_RE = re.compile(
+    r"Dividend\s*[-:]?\s*R[se]\.?\s*(\d+(?:\.\d+)?)\s*Per\s+Share",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -33,32 +36,34 @@ class CorporateAction:
 
 
 def parse_action(symbol: str, ex_date: date, subject: str) -> CorporateAction:
-    """Turns NSE's free-text corporate-action subject into a typed action.
+    """Compatibility helper for subjects that describe one corporate action."""
+    return parse_actions(symbol, ex_date, subject)[0]
 
-    Only split/bonus/consolidation get a usable ratio — the HLD only
-    requires adjusting for those plus flagging (not adjusting) dividends.
-    Anything else (rights issues, buybacks, AGMs, schemes of arrangement)
-    is stored with type='other' and ratio=None rather than guessed.
-    """
+
+def parse_actions(symbol: str, ex_date: date, subject: str) -> list[CorporateAction]:
+    """Parse each independently-described action in an NSE subject."""
+    actions = []
     bonus_match = _BONUS_RE.search(subject)
     if bonus_match:
         new_shares, held_shares = (int(g) for g in bonus_match.groups())
         factor = held_shares / (new_shares + held_shares)
-        return CorporateAction(symbol, ex_date, "bonus", factor, subject)
+        actions.append(CorporateAction(symbol, ex_date, "bonus", factor, subject))
 
     face_value_match = _FACE_VALUE_RE.search(subject)
     if face_value_match:
         old_face, new_face = (float(g) for g in face_value_match.groups())
         factor = new_face / old_face
         action_type = "split" if new_face < old_face else "consolidation"
-        return CorporateAction(symbol, ex_date, action_type, factor, subject)
+        actions.append(CorporateAction(symbol, ex_date, action_type, factor, subject))
 
     dividend_match = _DIVIDEND_RE.search(subject)
     if dividend_match or "dividend" in subject.lower():
         amount = float(dividend_match.group(1)) if dividend_match else None
-        return CorporateAction(symbol, ex_date, "dividend", amount, subject)
+        actions.append(CorporateAction(symbol, ex_date, "dividend", amount, subject))
 
-    return CorporateAction(symbol, ex_date, "other", None, subject)
+    if not actions:
+        actions.append(CorporateAction(symbol, ex_date, "other", None, subject))
+    return actions
 
 
 class CorporateActionsFetcher(Protocol):
@@ -68,25 +73,34 @@ class CorporateActionsFetcher(Protocol):
 class NSECorporateActionsFetcher:
     """Real fetcher, using NSE's public corporate-actions API."""
 
-    def fetch(self, from_date: date, to_date: date) -> list[CorporateAction]:
+    def __init__(self):
         from jugaad_data.nse import NSELive
 
-        live = NSELive()
+        self._live = NSELive()
+        self._live.s.headers.pop("Host", None)
+        self._live.s.headers["Referer"] = "https://www.nseindia.com/get-quotes/equity?symbol=SBIN"
+        # NSE's API requires a session cookie; warm the session before API calls.
+        response = self._live.s.get("https://www.nseindia.com/", timeout=self._live.time_out)
+        response.raise_for_status()
+
+    def fetch(self, from_date: date, to_date: date) -> list[CorporateAction]:
         url = (
             "https://www.nseindia.com/api/corporates-corporateActions"
             f"?index=equities&from_date={from_date.strftime('%d-%m-%Y')}"
             f"&to_date={to_date.strftime('%d-%m-%Y')}"
         )
-        response = live.s.get(url, timeout=live.time_out)
+        response = self._live.s.get(url, timeout=self._live.time_out)
         response.raise_for_status()
         rows = response.json()
         actions = []
         for row in rows:
+            if row.get("series") != "EQ" or not row.get("symbol"):
+                continue
             try:
                 ex_date = datetime.strptime(row["exDate"], "%d-%b-%Y").date()
             except (KeyError, ValueError):
                 continue
-            actions.append(parse_action(row["symbol"], ex_date, row["subject"]))
+            actions.extend(parse_actions(row["symbol"], ex_date, row.get("subject") or ""))
         return actions
 
 

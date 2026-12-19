@@ -270,7 +270,7 @@ Each pick is judged on fixed price levels set the day it was picked, walking for
 - **Entry price:** the closing price on the pick's data-as-of date
 - **Target:** entry × 1.10 (+10%)
 - **Stop:** entry × 0.95 (−5%)
-- **Window:** the next 20 trading days for Swing picks, 60 for Recovery picks
+- **Window:** the next 30 trading days for Swing picks, 60 for Recovery picks
 
 **Walking through the days**
 
@@ -378,7 +378,7 @@ All tunable numbers live in one config file per service, so changing a rule neve
 | Final picks shown | 5–10 per run | Research |
 | Target | +10% from entry | Check Past Picks |
 | Stop | −5% from entry | Check Past Picks |
-| Window | 20 trading days (Swing), 60 (Recovery) | Check Past Picks |
+| Window | 30 trading days (Swing), 60 (Recovery) | Check Past Picks |
 | Judge pass mark | 60 / 100 | Research |
 | Judge retries | 1 | Research |
 | Similar cases retrieved | 5 per stock | Research |

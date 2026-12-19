@@ -197,6 +197,32 @@ def _fetch_new_actions(
         summary.corporate_actions_error = str(e)
 
 
+def backfill_corporate_actions(
+    con: duckdb.DuckDBPyConnection,
+    fetcher: CorporateActionsFetcher,
+    start_date: date,
+    end_date: date,
+) -> tuple[int, int]:
+    """Fetch and apply known-universe corporate actions in bounded date chunks."""
+    if start_date > end_date:
+        raise ValueError("Corporate-action start date must be on or before end date.")
+
+    symbols = {row[0] for row in con.execute("SELECT symbol FROM stocks").fetchall()}
+    fetched = applied = 0
+    start = start_date
+    while start <= end_date:
+        end = min(start + timedelta(days=CORPORATE_ACTIONS_CHUNK_DAYS - 1), end_date)
+        actions = [
+            action for action in fetcher.fetch(start, end)
+            if start <= action.ex_date <= end and action.symbol in symbols
+        ]
+        fetched += len(actions)
+        applied += apply_adjustments(con, actions)
+        print(f"  {start} to {end}: {len(actions)} actions, {applied} price adjustments applied so far", flush=True)
+        start = end + timedelta(days=1)
+    return fetched, applied
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Fill in history the normal sync doesn't fetch: older prices and annual company figures."
@@ -209,7 +235,13 @@ def main() -> None:
                         help="skip the annual figures from Yahoo Finance")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help="stop each step after this long; run again to continue")
+    parser.add_argument("--actions-from", type=date.fromisoformat,
+                        help="fetch and apply historical NSE corporate actions from this date")
+    parser.add_argument("--actions-to", type=date.fromisoformat,
+                        help="fetch and apply historical NSE corporate actions through this date")
     args = parser.parse_args()
+    if (args.actions_from is None) != (args.actions_to is None):
+        parser.error("--actions-from and --actions-to must be provided together")
     limit = args.max_minutes * 60 if args.max_minutes else None
 
     con = db.connect(settings.duckdb_path, read_only=False)
@@ -233,6 +265,13 @@ def main() -> None:
                 on_progress=lambda n, day: print(f"  {n} days fetched, now at {day}", flush=True),
             )
             print(" ", result.as_message(), flush=True)
+
+        if args.actions_from is not None:
+            print(f"Fetching corporate actions from {args.actions_from} through {args.actions_to}...", flush=True)
+            action_count, adjusted_count = backfill_corporate_actions(
+                con, NSECorporateActionsFetcher(), args.actions_from, args.actions_to,
+            )
+            print(f"  {action_count} actions found; {adjusted_count} new price adjustments applied.", flush=True)
 
         print("Rebuilding annual figures and daily metrics...", flush=True)
         annual = rebuild_annual_financials(con)

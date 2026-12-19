@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 TARGET_MULT = 1.10
 STOP_MULT = 0.95
-WINDOW_DAYS = {"swing": 20, "recovery": 60}
+WINDOW_DAYS = {"swing": 30, "recovery": 60}
 
 
 @dataclass(frozen=True)

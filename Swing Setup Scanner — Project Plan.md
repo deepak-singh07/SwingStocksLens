@@ -25,7 +25,7 @@ The app has four buttons. Sync Market Data updates the stock database. Find Swin
 2. Research each stock: compute its numbers, read recent announcements, check its sector and peers.
 3. Rank and pick the strongest 5–10.
 4. Explain each pick: why it could move, the evidence against it, and the price where the idea fails.
-5. Save each pick as "open", with its checking window: 20 trading days for Swing, 60 for Recovery.
+5. Save each pick as "open", with its checking window: 30 trading days for Swing, 60 for Recovery.
 
 **Inside Check Past Picks**
 
@@ -206,7 +206,7 @@ Output: a feature table of about 50–100 named measurements per shortlisted sto
 **4. Embeddings and vector store** (ChromaDB, two collections as before):
 
 - `evidence`: announcement and news chunks per stock, retrieved when the LLM writes about that stock.
-- `cases`: every past pick as a short setup description, plus what happened 20 days later. Retrieval ranks similar past cases by text similarity, matching signals, and how those cases actually turned out.
+- `cases`: every past pick as a short setup description, plus what happened within its checking window. Retrieval ranks similar past cases by text similarity, matching signals, and how those cases actually turned out.
 
 **5. LLM pipeline** (LangGraph, in the Python service):
 
@@ -250,7 +250,7 @@ Two separate checks: first that the queries return the right stocks, then that t
 
 - Replay every Monday over the past 5 years: run the queries as of that date, using only data public by then.
 - Rank the shortlist and pick the top 10.
-- Label each pick: did it hit +10% before −5% within 20 trading days (Momentum) or 60 trading days (Recovery)?
+- Label each pick: did it hit +10% before −5% within 30 trading days (Momentum) or 60 trading days (Recovery)?
 
 | Metric | Question it answers |
 | --- | --- |

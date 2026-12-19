@@ -2,14 +2,49 @@
 
 Oct 18, 2026 · @anjali · Companion to the Project Plan and HLD
 
+## Current status (Dec 19, 2026)
+
+The phase notes below preserve what was learned during the original build.
+Some statements marked "not yet" describe the state at that time and have
+since changed; this section is the current snapshot.
+
+- **Price history:** the local DuckDB contains 4,349,423 daily price rows for
+  3,751 stock codes, from Dec 20, 2016 through Dec 16, 2026. Daily calculated
+  measurements have the same row coverage. This database is local and is not
+  included in the repository.
+- **Corporate actions:** the NSE history was recovered after fixing session
+  initialization. There are 394 bonus actions, 361 splits, and one
+  consolidation recorded; all have been applied to prices. A small number of
+  notices about bonus debentures/NCRPS and capital reductions remain
+  unclassified rather than being guessed.
+- **Company information:** annual figures cover about four fiscal years for
+  2,533 companies. The database has 880 quarterly-result rows for 853
+  companies and 2,527 ownership filings for 2,384 companies. Pledged-share
+  percentages are empty. Sector labels exist for 116 of 3,751 stock codes.
+- **Announcements and saved examples:** ChromaDB contains 46,698 pieces of
+  announcement evidence and 15 past-outcome examples. The evidence currently
+  dates from 2026; it is not a decade-long announcement archive.
+- **Backtest:** the Python replay now obtains historical shortlists from a
+  read-only Spring endpoint and has been run. Swing uses a 30-trading-day
+  outcome window; Recovery uses 60. The replay was regenerated after restoring
+  old split/bonus adjustments. The latest local report has a -0.6% average
+  after-cost return across 1,792 decided Swing-pick observations; Recovery
+  has only one decided pick. These are overlapping weekly observations, not
+  portfolio results. Recovery's very small historical sample is largely
+  caused by ownership filings not being available as of earlier replay dates.
+- **Still missing:** Nifty and sector-index price history. Market-regime
+  labels therefore remain `unknown`; the replay is not a portfolio
+  simulation and should not be presented as evidence of profitability.
+- **Verification and release:** the engine suite has 194 tests and the API
+  suite has 41 tests; the web production build passes. Docker Compose has not
+  been verified end to end. The repository has no CI workflow or license.
+
 ## How to read this doc
 
-For each phase actually built so far, this lists what turned out harder than
-expected, what got fixed along the way, and — separately — what the Plan or
-HLD describes that isn't fully there yet, with the honest reason why. Nothing
-here is guessed or faked: every gap below is either a real limitation of a
-free data source, or a deliberate "do this properly later" decision, called
-out at the time it was made.
+The sections below record what turned out harder than expected, what was
+fixed along the way, and how the implementation differed from the Plan/HLD.
+Read old "not yet" items as historical notes; the current state is summarized
+above.
 
 ## Phase 1: Price data
 
@@ -203,38 +238,38 @@ out at the time it was made.
 
 **Challenges faced**
 
-- **The queries live in Java, the backtest in Python.** Re-implementing the
-  query language in Python would create a second copy that could drift from
-  `queries.yaml`. Instead the backtest asks the running Spring Boot service
-  for each past week's shortlist (its existing `asOf` option), so there is
-  one source of truth for what a query means.
-- **Not tuning on the test years.** The ranking weights are fixed constants
-  chosen before seeing any results, and the report breaks results down by
-  year so a one-year fluke is visible. A proper tune-then-test rolling split
-  only makes sense once there are tunable parameters and years of data.
+- **The queries live in Java, the backtest in Python.** The backtest now calls
+  a read-only Spring endpoint for each replay date. This keeps
+  `queries.yaml` as the single source of query rules and avoids starting live
+  research jobs during the replay.
+- **Historical information must be used only when it was available.** The
+  Recovery query requires ownership data. On Sep 15, 2026, 35 companies
+  passed its other conditions, but only one had a qualifying ownership filing
+  available by that date. Later filings cannot be used to fill that gap
+  without looking into the future.
+- **The initial backtest was run before old prices were adjusted.** NSE first
+  returned 403 for historical corporate-action requests. The session setup
+  was fixed and old splits/bonus issues were fetched and applied later, so
+  the first report is stale and must be regenerated.
+- **Swing's outcome window is now 30 trading days; Recovery remains 60.**
+  Existing saved picks retain the window stored when they were created;
+  newly generated picks use the current setting.
 
-**Not (yet) achievable compared to the Plan**
+**Remaining limitations**
 
-- **No real backtest result exists yet.** The machine holds ~3 weeks of
-  prices; the Plan's 5-year replay needs the 10-year first sync (an hour or
-  more, plus disk space the laptop is short of) and the fundamentals
-  backfill. The code is tested on made-up price histories only. The "metrics
-  table for both modes" exit criterion is therefore **not met** -- there is
-  nothing honest to write up yet.
-- **Without years of fundamentals, the queries will return almost nothing
-  in the early replay weeks**, so early dates will contribute few or no
-  picks. This is expected, not a bug (see Phase 3).
-- **"Does it work in bull vs bear markets" can't be answered yet:** it needs
-  Nifty prices, still not fetched. Rows are labelled "unknown" until then.
-- **Similar past cases aren't part of the ranking** (none exist yet), so the
-  backtest tests features + signals + multi-query hits only.
-- **Optimistic simplifications, stated in the report:** entry is the close
-  on the day the signal is seen (the HLD's rule, but not tradable in
-  practice); costs are an assumed 0.25% round trip; stops fill at the stop
-  price unless the day opens below it.
-- **The "all stocks" baseline is a seeded random sample of 100 per date**,
-  not every stock, to keep the run time sensible.
-- **Judge score vs outcome** needs the LLM pipeline (Phase 6).
+- The replay enters at the signal day's close, assumes 0.25% round-trip costs,
+  and uses a +10% target and -5% stop. It evaluates individual weekly picks;
+  it does not simulate portfolio capital, position sizing, or overlapping
+  open positions.
+- The all-stocks comparison is a seeded random sample of 100 stocks per date,
+  not the full universe.
+- No Nifty or sector-index prices are stored, so market-regime fields remain
+  `unknown`.
+- Fundamentals and ownership records are sparse in earlier years, making
+  early replay results less representative. Pledged-share values are absent.
+- Do not tune rules against the same dates used to report results. A separate
+  walk-forward/out-of-sample evaluation and comparison with Screener are
+  needed before making performance claims.
 
 ## Phase 6: LLM pipeline
 

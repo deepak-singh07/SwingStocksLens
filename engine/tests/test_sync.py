@@ -5,7 +5,7 @@ import pytest
 from engine import db
 from engine.bhavcopy import BhavcopyUnavailable, PriceRow
 from engine.holidays import HolidayCalendar
-from engine.sync import SyncStopped, sync_market_data
+from engine.sync import SyncStopped, save_prices, sync_market_data
 
 
 class FakePriceFetcher:
@@ -81,7 +81,7 @@ def test_sync_saves_each_day_and_advances_last_fetched_date(con, tmp_path):
 
     summary = _sync(
         con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
-        today=day2,
+        today=date(2026, 10, 14),
     )
 
     assert summary.days_fetched == [day1, day2]
@@ -98,7 +98,7 @@ def test_resuming_sync_only_fetches_new_days(con, tmp_path):
 
     summary = _sync(
         con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
-        today=day1,
+        today=date(2026, 10, 13),
     )
     assert summary.days_fetched == [day1]
 
@@ -106,9 +106,30 @@ def test_resuming_sync_only_fetches_new_days(con, tmp_path):
     # already covers everything.
     summary2 = _sync(
         con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
-        today=day1,
+        today=date(2026, 10, 13),
     )
     assert summary2.days_fetched == []
+
+
+def test_sync_does_not_request_today_and_rebuilds_stale_metrics(con, tmp_path):
+    calendar = _calendar(tmp_path)
+    yesterday, today = date(2026, 12, 16), date(2026, 12, 17)
+    save_prices(con, [_row("TCS", yesterday, close=123.0)])
+    db.set_last_fetched_date(con, yesterday)
+    con.execute(
+        "INSERT INTO daily_metrics (symbol, date, close) VALUES ('TCS', ?, 100.0)",
+        [date(2026, 10, 30)],
+    )
+    fetcher = FakePriceFetcher(unavailable_days={today})
+
+    summary = _sync(
+        con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
+        today=today,
+    )
+
+    assert today not in fetcher.calls
+    assert summary.daily_metrics_rows == 1
+    assert con.execute("SELECT date, close FROM daily_metrics WHERE symbol='TCS'").fetchone() == (yesterday, 123.0)
 
 
 def test_missing_file_for_a_recent_day_stops_the_sync_but_keeps_earlier_days(con, tmp_path):
@@ -123,7 +144,7 @@ def test_missing_file_for_a_recent_day_stops_the_sync_but_keeps_earlier_days(con
     with pytest.raises(SyncStopped) as exc_info:
         _sync(
             con, calendar, price_fetcher=fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
-            today=day2,  # day2 is "today" itself -- not settled, so no inferring a holiday
+            today=date(2026, 10, 14),  # day2 is yesterday, not settled, so don't infer a holiday
         )
 
     assert exc_info.value.stopped_at == day2
@@ -160,7 +181,8 @@ def test_corporate_actions_are_fetched_for_the_synced_date_range_and_applied(con
     db.set_last_fetched_date(con, date(2026, 10, 11))
 
     summary = _sync(
-        con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=ca_fetcher, today=day2,
+        con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=ca_fetcher,
+        today=date(2026, 10, 14),
     )
 
     assert ca_fetcher.calls == [(day1, day2)]
@@ -183,7 +205,7 @@ def test_corporate_actions_failure_does_not_lose_already_saved_prices(con, tmp_p
     db.set_last_fetched_date(con, date(2026, 10, 11))
     summary = _sync(
         con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=BrokenCorporateActionsFetcher(),
-        today=day1,
+        today=date(2026, 10, 13),
     )
 
     assert summary.days_fetched == [day1]
@@ -209,14 +231,14 @@ def test_fundamentals_are_fetched_and_saved_and_advance_their_own_cursor(con, tm
         con, calendar, price_fetcher=price_fetcher,
         corporate_actions_fetcher=FakeCorporateActionsFetcher(),
         financial_results_fetcher=fr_fetcher, shareholding_fetcher=sh_fetcher,
-        today=day1,
+        today=date(2026, 10, 13),
     )
 
-    assert fr_fetcher.calls == [(date(2026, 9, 1), day1)]
-    assert sh_fetcher.calls == [(date(2026, 9, 1), day1)]
+    assert fr_fetcher.calls == [(date(2026, 9, 1), date(2026, 10, 13))]
+    assert sh_fetcher.calls == [(date(2026, 9, 1), date(2026, 10, 13))]
     assert summary.quarterly_results_fetched == 1
     assert summary.shareholding_fetched == 1
-    assert db.get_last_fundamentals_check(con) == day1
+    assert db.get_last_fundamentals_check(con) == date(2026, 10, 13)
     assert con.execute("SELECT promoter_pct FROM shareholding WHERE symbol='TCS'").fetchone() == (71.0,)
 
 
@@ -237,7 +259,7 @@ def test_fundamentals_failure_does_not_lose_already_saved_prices_or_advance_curs
         corporate_actions_fetcher=FakeCorporateActionsFetcher(),
         financial_results_fetcher=BrokenFinancialResultsFetcher(),
         shareholding_fetcher=FakeShareholdingFetcher(),
-        today=day1,
+        today=date(2026, 10, 13),
     )
 
     assert summary.days_fetched == [day1]  # price sync unaffected
@@ -252,7 +274,7 @@ def test_daily_metrics_is_rebuilt_after_a_sync(con, tmp_path):
     db.set_last_fetched_date(con, date(2026, 10, 11))
 
     summary = _sync(con, calendar, price_fetcher=price_fetcher,
-                     corporate_actions_fetcher=FakeCorporateActionsFetcher(), today=day1)
+                     corporate_actions_fetcher=FakeCorporateActionsFetcher(), today=date(2026, 10, 13))
 
     assert summary.daily_metrics_rows == 1
     row = con.execute("SELECT close FROM daily_metrics WHERE symbol='TCS'").fetchone()
@@ -279,7 +301,7 @@ def test_daily_metrics_is_rebuilt_before_the_slow_announcements_step(con, tmp_pa
 
     with pytest.raises(KeyboardInterrupt):
         _sync(con, calendar, price_fetcher=price_fetcher, corporate_actions_fetcher=FakeCorporateActionsFetcher(),
-              today=day1, announcement_fetcher=_AnnouncementsThatNeverFinish(), evidence_store=_NoStore())
+              today=date(2026, 10, 13), announcement_fetcher=_AnnouncementsThatNeverFinish(), evidence_store=_NoStore())
 
     assert con.execute("SELECT close FROM daily_metrics WHERE symbol='TCS'").fetchone() == (100.0,)
 

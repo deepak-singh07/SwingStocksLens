@@ -72,7 +72,7 @@ def test_sync_assigns_sectors_and_stores_announcements_when_given_the_fetchers(c
             return [AnnouncementRecord("1", "DEFAULT", b, "Financial Results", "Done.", None)]
 
     anns, store = Anns(), _store(tmp_path)
-    today = date(2026, 3, 4)
+    today = date(2026, 3, 5)
     db.set_last_fetched_date(con, date(2026, 3, 3))
     summary = sync_market_data(
         con, HolidayCalendar(tmp_path / "h.json", fetch_live=lambda year: []), FakePriceFetcher(), FakeCorporateActionsFetcher(),
@@ -80,7 +80,7 @@ def test_sync_assigns_sectors_and_stores_announcements_when_given_the_fetchers(c
         sector_fetcher=Sectors(), announcement_fetcher=anns, evidence_store=store, announcements_days_back=30,
     )
     assert summary.sectors_assigned == 1 and summary.announcement_chunks == 1
-    assert anns.calls == [(date(2026, 2, 2), today)]
+    assert anns.calls == [(today - timedelta(days=30), today)]
 
     sync_market_data(
         con, HolidayCalendar(tmp_path / "h.json", fetch_live=lambda year: []), FakePriceFetcher(), FakeCorporateActionsFetcher(),
@@ -98,7 +98,7 @@ def test_a_failing_announcement_fetch_is_reported_not_fatal(con, tmp_path):
 
     summary = sync_market_data(
         con, HolidayCalendar(tmp_path / "h.json", fetch_live=lambda year: []), FakePriceFetcher(), FakeCorporateActionsFetcher(),
-        FakeFinancialResultsFetcher(), FakeShareholdingFetcher(), today=date(2026, 3, 4), first_sync_years_back=0,
+        FakeFinancialResultsFetcher(), FakeShareholdingFetcher(), today=date(2026, 3, 5), first_sync_years_back=0,
         announcement_fetcher=Boom(), evidence_store=_store(tmp_path),
     )
     assert "NSE down" in summary.announcements_error

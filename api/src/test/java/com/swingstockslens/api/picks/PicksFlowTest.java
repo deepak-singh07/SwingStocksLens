@@ -88,7 +88,7 @@ class PicksFlowTest {
         return """
             {"event":"pick_ready","symbol":"%s","rank":%d,"provider":"gemini","model":"gemini-flash-latest","fallback_reason":null,
              "judge_score":82,"low_confidence":false,
-             "pick":{"rank":%d,"symbol":"%s","reason":"strong","sector":"IT","entry":98.0,"target":107.8,"stop":93.1,"window_days":20,
+             "pick":{"rank":%d,"symbol":"%s","reason":"strong","sector":"IT","entry":98.0,"target":107.8,"stop":93.1,"window_days":30,
                      "note":"## Why\\nIt broke out. [M:%s:close]","signals":[{"name":"NEAR_ATH","warning":false,"evidence_ids":["M:%s:close"]}],
                      "judge_score":82,"score_parts":{"evidence":30},"unsupported_claims":[],"low_confidence":false,"judge_note":null,
                      "provider":"gemini","model":"gemini-flash-latest","fallback_reason":null,

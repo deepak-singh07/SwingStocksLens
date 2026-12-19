@@ -78,17 +78,46 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <h1><a href="#/">SwingStocksLens</a></h1>
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true"><span>🔎</span></span>
+          <div className="brand-copy">
+            <h1><a href="#/">SwingStocksLens</a></h1>
+            <p>Sharper research. Clearer setups.</p>
+          </div>
+        </div>
         <p className={`asof ${age != null && age >= 3 ? "stale" : ""}`}>
-          {status?.dataAsOf ? <>Data as of <b>{nice(status.dataAsOf)}</b>{age != null && age >= 3 ? ` (${age} days old)` : ""}</> : "No market data yet"}
+          <span className="asof-dot" aria-hidden="true" />
+          {status?.dataAsOf ? <>Market data <b>{nice(status.dataAsOf)}</b>{age != null && age >= 3 ? ` · ${age} days old` : ""}</> : "Market data not synced"}
         </p>
       </header>
 
       <nav className="actions" aria-label="Actions">
-        <button onClick={() => start("sync", api.sync)} disabled={running}>Sync Market Data</button>
-        <button className="primary" onClick={() => find("swing")} disabled={running}>Find Swing Picks</button>
-        <button className="primary" onClick={() => find("recovery")} disabled={running}>Find Recovery Picks</button>
-        <button onClick={() => start("validate", api.checkPast)} disabled={running}>Check Past Picks</button>
+        <div className="pick-actions">
+          <button className="action-card swing-action" onClick={() => find("swing")} disabled={running}>
+            <span className="action-icon" aria-hidden="true">↗</span>
+            <span className="action-copy">
+              <span className="action-title">Find Swing Picks</span>
+              <span className="action-description">Momentum setups for near-term moves</span>
+            </span>
+            <span className="action-arrow" aria-hidden="true">→</span>
+          </button>
+          <button className="action-card recovery-action" onClick={() => find("recovery")} disabled={running}>
+            <span className="action-icon" aria-hidden="true">◒</span>
+            <span className="action-copy">
+              <span className="action-title">Find Recovery Picks</span>
+              <span className="action-description">Quality companies rebounding from a dip</span>
+            </span>
+            <span className="action-arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+        <div className="utility-actions">
+          <button className="utility-button" onClick={() => start("sync", api.sync)} disabled={running}>
+            <span aria-hidden="true">⟳</span> Sync Market Data
+          </button>
+          <button className="utility-button" onClick={() => start("validate", api.checkPast)} disabled={running}>
+            <span aria-hidden="true">✓</span> Check Past Picks
+          </button>
+        </div>
       </nav>
 
       {message && (

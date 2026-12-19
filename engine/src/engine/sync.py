@@ -153,7 +153,10 @@ def sync_market_data(
     last_fetched = db.get_last_fetched_date(con)
     start = last_fetched or (today - timedelta(days=365 * first_sync_years_back))
 
-    for day in calendar.trading_days_between(start, today):
+    # NSE publishes a day's bhavcopy after trading closes. Don't request
+    # today's file while the session is still in progress.
+    price_cutoff = today - timedelta(days=1)
+    for day in calendar.trading_days_between(start, price_cutoff):
         settled = (today - day).days > SETTLED_AFTER_DAYS
         try:
             rows = _fetch_prices(price_fetcher, day, settled)

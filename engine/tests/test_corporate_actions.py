@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from engine.corporate_actions import CorporateAction, apply_adjustments, parse_action
+from engine.corporate_actions import CorporateAction, apply_adjustments, parse_action, parse_actions
 
 
 @pytest.mark.parametrize(
@@ -37,6 +37,32 @@ def test_parse_action_dividend_is_flagged_not_rescaled():
 def test_parse_action_unrecognized_subject_is_other():
     action = parse_action("TATAMOTORS", date(2026, 10, 16), "Rights 1:2 @ Premium Rs 1/")
     assert action.type == "other"
+    assert action.ratio_or_amount is None
+
+
+def test_parse_actions_keeps_bonus_split_and_dividend_from_one_notice():
+    actions = parse_actions(
+        "BEARDSELL",
+        date(2026, 10, 16),
+        "Bonus 1:5/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share/Dividend - Rs 1 Per Share",
+    )
+
+    assert [(a.type, a.ratio_or_amount) for a in actions] == [
+        ("bonus", pytest.approx(5 / 6)),
+        ("split", pytest.approx(0.2)),
+        ("dividend", pytest.approx(1.0)),
+    ]
+
+
+def test_parse_actions_accepts_nse_bonus_hyphen_format():
+    action = parse_actions("AJANTPHARM", date(2026, 10, 16), "Bonus- 1:2")[0]
+    assert action.type == "bonus"
+    assert action.ratio_or_amount == pytest.approx(2 / 3)
+
+
+def test_malformed_dividend_amount_does_not_prevent_action_import():
+    action = parse_actions("ABC", date(2026, 10, 16), "Dividend - Re 0..30 Per Share")[0]
+    assert action.type == "dividend"
     assert action.ratio_or_amount is None
 
 

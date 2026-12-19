@@ -49,7 +49,7 @@ def test_score_clamps_parts_and_zeroes_evidence_when_grounding_fails():
 
 
 def test_plan_levels_come_from_code():
-    assert plan_levels(200.0, "swing") == {"entry": 200.0, "target": 220.0, "stop": 190.0, "window_days": 20}
+    assert plan_levels(200.0, "swing") == {"entry": 200.0, "target": 220.0, "stop": 190.0, "window_days": 30}
     assert plan_levels(100.0, "recovery")["window_days"] == 60
 
 
@@ -132,7 +132,7 @@ def test_end_to_end_ranks_writes_judges_and_adds_code_levels(world):
     assert symbols[:2] == ["BBB", "AAA"]  # model's order kept; made-up FAKE and the repeat dropped
     assert "FAKE" not in symbols and len(set(symbols)) == len(symbols)
     first = result["picks"][0]
-    assert (first["entry"], first["target"], first["stop"], first["window_days"]) == (110.0, 121.0, 104.5, 20)
+    assert (first["entry"], first["target"], first["stop"], first["window_days"]) == (110.0, 121.0, 104.5, 30)
     assert first["judge_score"] == 100 and not first["low_confidence"]
     assert result["themes"] == {"IT": ["AAA", "BBB"]}
     assert any(e["event"] == "text" and e["symbol"] == "BBB" for e in events)

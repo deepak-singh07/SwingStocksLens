@@ -48,21 +48,25 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
 - **`backfill.py`** — fills in history the normal sync never fetches. Run
   `uv run python -m engine.backfill` (add `--price-years 3`, `--max-minutes 30`
   or `--no-fundamentals` as needed). It fetches older daily prices newest
-  first and the Yahoo annual figures, then rebuilds the metrics. Stop the
-  engine's sync first: only one process can write the database at a time.
+  first and the Yahoo annual figures, then rebuilds the metrics. Use
+  `--actions-from YYYY-MM-DD --actions-to YYYY-MM-DD --price-years 0
+  --no-fundamentals` to recover and apply historical NSE corporate actions.
+  Stop the engine's sync first: only one process can write the database at a
+  time.
 - **`metrics.py`** — combines prices and fundamentals into the single
   "daily metrics" table your queries actually run against: this week's
   return, 52-week high, P/E, ROE, debt/equity, 3-year growth, promoter %,
   and so on. Always uses the fundamentals number that was *known* on that
   date, never one from the future — the same rule a fair backtest needs.
-- **`sync.py`** — the conductor: figures out which days of price data are
-  missing since the last sync and downloads them one at a time (saving as
-  it goes, so a failure partway through doesn't lose anything already
-  fetched); applies any new corporate actions; checks for new quarterly
-  results and shareholding filings; asks Yahoo for annual figures (time
-  limited); then rebuilds the daily metrics table, before the slow
-  sector and announcement steps so a sync cut short there can't leave the
-  metrics behind the prices.
+- **`sync.py`** — the conductor: figures out which completed trading days of
+  price data are missing since the last sync (it doesn't request today's
+  bhavcopy while the session is still in progress) and downloads them one at
+  a time, saving as it goes so a failure partway through doesn't lose
+  anything already fetched); applies any new corporate actions; checks for
+  new quarterly results and shareholding filings; asks Yahoo for annual
+  figures (time limited); then rebuilds the daily metrics table, before the
+  slow sector and announcement steps so a sync cut short there can't leave
+  the metrics behind the prices.
 - **`sectors.py`** — fills in each stock's sector from NSE's sector-index
   lists (Auto, Banks, IT, Pharma...). Covers only the few hundred larger
   stocks those lists contain; the rest stay blank.
@@ -91,9 +95,12 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   shortlist (multi-query hits, signals, recent strength). Its weights are
   fixed in advance, not tuned on backtest results.
 - **`backtest.py`** — replays every week over past data: asks the Spring Boot
-  service for that date's shortlist (so it uses your real `queries.yaml`),
+  read-only `GET /api/backtest/shortlists/{mode}?asOf=YYYY-MM-DD` endpoint for
+  that date's shortlist (so it uses your real `queries.yaml` without starting
+  a live research job),
   takes the top 10, and labels picks, the whole shortlist, and a random
-  sample of all stocks. Writes a results table and a plain-language report to
+  sample of all stocks. Swing outcomes use a 30-trading-day window; Recovery
+  uses 60 days. Writes a results table and a plain-language report to
   `data/backtest/`. Run with `uv run python -m engine.backtest`.
 - **`llm/`** — everything that talks to a model. `config/llm.yaml` says which
   provider and model answers each step (DeepSeek first, paid and cheap;

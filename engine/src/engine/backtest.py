@@ -47,20 +47,32 @@ class ShortlistProvider(Protocol):
 
 
 class ApiShortlistProvider:
-    """Asks the Spring Boot service for the shortlist as of a date, so the
-    backtest uses exactly the queries the app uses (queries.yaml) instead
-    of a second copy of them in Python."""
+    """Fetches a read-only historical shortlist from Spring Boot, using the
+    app's queries.yaml without starting a live research job."""
 
     def __init__(self, base_url: str = "http://localhost:8080"):
         self.base_url = base_url.rstrip("/")
 
     def __call__(self, mode: str, as_of: date) -> list[Candidate]:
         request = urllib.request.Request(
-            f"{self.base_url}/api/picks/{mode}?asOf={as_of.isoformat()}", method="POST"
+            f"{self.base_url}/api/backtest/shortlists/{mode}?asOf={as_of.isoformat()}", method="GET"
         )
         with urllib.request.urlopen(request, timeout=120) as response:
             entries = json.load(response)
-        return [Candidate(e["symbol"], len(e["queriesPassed"])) for e in entries]
+        if not isinstance(entries, list):
+            raise ValueError("Backtest shortlist API returned an invalid response: expected a list of entries.")
+
+        candidates = []
+        for entry in entries:
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("symbol"), str)
+                or not isinstance(entry.get("queriesPassed"), list)
+                or not all(isinstance(query, str) for query in entry["queriesPassed"])
+            ):
+                raise ValueError("Backtest shortlist API returned an invalid shortlist entry.")
+            candidates.append(Candidate(entry["symbol"], len(entry["queriesPassed"])))
+        return candidates
 
 
 @dataclass(frozen=True)
@@ -198,7 +210,7 @@ def format_report(rows: list[Row], cost_pct: float, modes=("swing", "recovery"))
     lines = ["# Backtest results", ""]
     lines += [
         f"Assumed round-trip cost: {cost_pct}%. Entry = close on the replay date; target +10%, stop -5%; "
-        "window 20 trading days (swing) / 60 (recovery). Ranking weights were fixed in advance and not tuned "
+        "window 30 trading days (swing) / 60 (recovery). Ranking weights were fixed in advance and not tuned "
         "on these results. Picks and shortlist stats count only decided picks (win / loss / time-out).",
         "",
     ]
