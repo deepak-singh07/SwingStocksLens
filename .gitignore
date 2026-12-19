@@ -17,3 +17,7 @@ api/data/
 *.db-wal
 *.db-shm
 *.tsbuildinfo
+
+# These reference documents stay on the developer's machine, not in Git.
+/Challenges Faced.md
+/Swing Setup Scanner — Project Plan.md
