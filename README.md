@@ -51,30 +51,6 @@ The browser can be used without model keys for data sync and query workflows;
 AI research requires a configured provider. Docker Compose files are present,
 but a clean Docker build and full Compose run have not been verified.
 
-## Backtest
-
-With the Spring API running, run from `engine/`:
-
-```powershell
-uv run python -m engine.backtest
-```
-
-The replay evaluates weekly Swing and Recovery candidates from the API against
-subsequent prices. It does **not** run the LLM research agent: candidates are
-ranked by a fixed code score, and only the top 10 by default are counted as
-`picks`. The `screened` group in the report is every query match, for
-comparison only; it is not the selected-pick group. If fewer than 10
-candidates pass the queries, all of them may be in the top 10.
-
-Outcomes use a +10% target, a -5% stop, an assumed 0.25% round-trip cost, and
-a timeout of **30 trading days for Swing** or **60 for Recovery**. Entry is
-assumed at the signal day's close. The report and row-level CSV are written
-under `engine/data/backtest/` (local data is intentionally ignored by Git).
-
-This is a diagnostic replay, not a portfolio simulation: it does not model
-position sizing, capital limits, or the effect of overlapping positions.
-Results also depend on data quality and the current rules.
-
 ## Local data snapshot
 
 The developer's local database contains 4,355,034 daily price and matching
