@@ -96,11 +96,11 @@ ready-to-query numbers (P/E, ROE, 52-week high, etc.) your rules run against.
   fixed in advance, not tuned on backtest results.
 - **`backtest.py`** — replays every week over past data: asks the Spring Boot
   read-only `GET /api/backtest/shortlists/{mode}?asOf=YYYY-MM-DD` endpoint for
-  that date's shortlist (so it uses your real `queries.yaml` without starting
-  a live research job),
-  takes the top 10, and labels picks, the whole shortlist, and a random
-  sample of all stocks. Swing outcomes use a 30-trading-day window; Recovery
-  uses 60 days. Writes a results table and a plain-language report to
+  that date's shortlist (so it uses `queries.yaml` without starting a live
+  research job), scores candidates with code, and counts only the top 10 as
+  picks. Its `screened` group contains all query matches for comparison; it
+  does not run the LLM research agent. Swing outcomes use a 30-trading-day
+  window; Recovery uses 60 days. Writes a results table and report to
   `data/backtest/`. Run with `uv run python -m engine.backtest`.
 - **`llm/`** — everything that talks to a model. `config/llm.yaml` says which
   provider and model answers each step (DeepSeek first, paid and cheap;

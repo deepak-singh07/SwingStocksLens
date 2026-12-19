@@ -37,13 +37,16 @@ With the Spring API running, run from `engine/`:
 uv run python -m engine.backtest
 ```
 
-The replay evaluates weekly Swing and Recovery shortlists from the API against
-subsequent prices. It ranks candidates with a fixed code score and labels
-outcomes using a +10% target, a -5% stop, an assumed 0.25% round-trip cost,
-and a timeout of **30 trading days for Swing** or **60 for Recovery**. Entry
-is assumed at the signal day's close. Existing saved picks keep their stored
-window; newly generated Swing picks use 30 trading days. The report and
-row-level CSV are written
+The replay evaluates weekly Swing and Recovery candidates from the API against
+subsequent prices. It does **not** run the LLM research agent: candidates are
+ranked by a fixed code score, and only the top 10 by default are counted as
+`picks`. The `screened` group in the report is every query match, for
+comparison only; it is not the selected-pick group. If fewer than 10
+candidates pass the queries, all of them may be in the top 10.
+
+Outcomes use a +10% target, a -5% stop, an assumed 0.25% round-trip cost, and
+a timeout of **30 trading days for Swing** or **60 for Recovery**. Entry is
+assumed at the signal day's close. The report and row-level CSV are written
 under `engine/data/backtest/` (local data is intentionally ignored by Git).
 
 This is a diagnostic replay, not a portfolio simulation: it does not model
@@ -52,11 +55,9 @@ Results also depend on data quality and the current rules. The database has no
 Nifty or sector-index history, so market-regime results are `unknown`.
 Recovery produced very few historically eligible candidates because required
 company/ownership filings are only usable from their filing dates. Do not
-present the current replay as evidence of investment performance. The latest
-local run showed a -0.6% average return after assumed costs across 1,792
-decided Swing-pick observations; Recovery had only one decided pick. These
-are repeated weekly observations, not portfolio returns. The generated
-report is local and excluded from Git.
+present this code-only replay as an evaluation of the LLM agent or as evidence
+of investment performance. Generated reports and CSVs are local and excluded
+from Git.
 
 ## Local data snapshot
 

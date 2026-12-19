@@ -3,11 +3,10 @@ from __future__ import annotations
 from .features import Features
 from .signals import SIGNALS
 
-# The code-only ranking the backtest tests (Plan: "features, floor signals,
-# similar cases"). Similar cases don't exist yet (no past picks), so this
-# is features + signals + multi-query hits. The weights are fixed here, a
-# priori, and are NOT tuned on backtest results -- tuning on the test years
-# is one of the Plan's named traps.
+# Deterministic code-only ranking used by the backtest and before the LLM
+# pipeline. It combines multi-query hits, measured signals, and price strength;
+# it does not use LLM judgements or retrieved case memory. Weights are fixed
+# here and are not tuned on backtest results.
 
 MULTI_QUERY_BONUS = 2.0
 SIGNAL_BONUS = 1.0

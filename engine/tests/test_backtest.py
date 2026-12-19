@@ -68,7 +68,7 @@ def test_code_score_rewards_multi_hits_and_signals_and_penalises_warnings():
     assert code_score({}, [], 1) == 0.0
 
 
-def test_backtest_labels_picks_shortlist_and_universe(con):
+def test_backtest_labels_top_picks_screened_and_universe(con):
     days = _weekdays(60)
     flat = [100.0] * 60
     winner = [100.0] * 5 + [100.0 + i * 3 for i in range(55)]  # climbs fast after the first week
@@ -82,15 +82,39 @@ def test_backtest_labels_picks_shortlist_and_universe(con):
 
     rows = run_backtest(con, provider, modes=("swing",), top_n=1, universe_sample=3, cost_pct=0.0)
 
-    assert {r.group for r in rows} == {"picks", "shortlist", "universe"}
+    assert {r.group for r in rows} == {"picks", "screened", "universe"}
     first = days[0]
-    shortlist_first = {r.symbol: r for r in rows if r.group == "shortlist" and r.as_of == first}
-    assert set(shortlist_first) == {"WIN", "LOSE"}
-    assert shortlist_first["WIN"].status == "win" and shortlist_first["LOSE"].status == "loss"
+    screened_first = {r.symbol: r for r in rows if r.group == "screened" and r.as_of == first}
+    assert set(screened_first) == {"WIN", "LOSE"}
+    assert screened_first["WIN"].status == "win" and screened_first["LOSE"].status == "loss"
     # top_n=1 -> one pick per replay date, and the ranking is deterministic
     picks = [r for r in rows if r.group == "picks"]
     assert len(picks) == len({r.as_of for r in picks})
     assert all(r.regime == "unknown" for r in rows)  # no index data loaded
+
+
+def test_picks_are_only_the_highest_scored_candidates(con, monkeypatch):
+    days = _weekdays(40)
+    _seed(con, "TOP", [100.0] * len(days), days)
+    _seed(con, "LOW", [100.0] * len(days), days)
+    monkeypatch.setattr(
+        "engine.backtest.compute_features",
+        lambda con, symbols, as_of, market: {
+            symbol: {"close": 100.0, "return_3m_pct": 100.0 if symbol == "TOP" else -100.0}
+            for symbol in symbols
+        },
+    )
+
+    rows = run_backtest(
+        con, lambda mode, as_of: [Candidate("LOW", 1), Candidate("TOP", 1)],
+        modes=("swing",), top_n=1, universe_sample=0, cost_pct=0.0,
+    )
+
+    picks = [row for row in rows if row.group == "picks"]
+    assert picks
+    assert {row.symbol for row in picks} == {"TOP"}
+    first_screened = {row.symbol for row in rows if row.group == "screened" and row.as_of == days[0]}
+    assert first_screened == {"LOW", "TOP"}
 
 
 def test_costs_are_subtracted_from_decided_picks_only(con):
@@ -109,4 +133,6 @@ def test_summary_and_report_use_only_decided_picks(con):
     assert s["by_group"]["picks"]["hit_rate_pct"] == 100.0
     assert s["by_group"]["universe"]["n"] == 0 and s["by_group"]["universe"]["hit_rate_pct"] is None
     report = format_report(rows, 0.0, modes=("swing",))
-    assert "## Swing mode" in report and "n/a" in report and "not available until the LLM pipeline" in report
+    assert "## Swing mode" in report and "n/a" in report
+    assert "does not run the LLM research agent" in report
+    assert "screened group contains all query matches for comparison" in report

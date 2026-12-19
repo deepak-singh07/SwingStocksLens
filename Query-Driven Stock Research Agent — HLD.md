@@ -232,9 +232,12 @@ adjusted for the market outcome and optional user rating, and are clamped to
 Run `uv run python -m engine.backtest` from `engine/` with Spring Boot
 available. The replay chooses the first trading day of each calendar week,
 requests the historical shortlist from the read-only API endpoint, computes
-the fixed code score, and evaluates the top ten, full shortlist, and a seeded
-random sample of the market universe. Only dates with a complete forward
-outcome window are replayed.
+the fixed code score, and evaluates the top ten, all screened candidates as a
+comparison group, and a seeded random sample of the market universe. The
+`picks` group contains only the highest-scoring top ten; `screened` is not a
+selected-pick group. This replay does not run the LLM research agent. If fewer
+than ten candidates pass the queries, all may appear in `picks`. Only dates
+with a complete forward outcome window are replayed.
 
 Entry is assumed at the as-of close. The report uses the same +10% target,
 -5% stop, and 30/60 trading-day windows as live outcome checking, with a

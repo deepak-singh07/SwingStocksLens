@@ -19,13 +19,11 @@ from .outcomes import WINDOW_DAYS, Bar, Outcome, label_pick
 from .ranking import code_score
 from .signals import evaluate_signals
 
-# The Plan's "Backtest (do the picks work?)": replay every Monday, run the
-# queries as of that date (using only data public by then -- daily_metrics
-# already joins fundamentals on announced date), rank the shortlist by the
-# code-only score, take the top 10, and label each with the +10%-before--5%
-# rule. Three groups are labelled so they can be compared:
-#   picks     -- the top N by code score
-#   shortlist -- everything the queries returned (picks are part of it)
+# Replay one date per week, run the queries as of that date, rank candidates
+# by a deterministic code score, and label the top N with the
+# +10%-before--5% rule. This does not run the LLM research agent.
+#   picks     -- only the top N by code score
+#   screened  -- every query match, for comparison only
 #   universe  -- a seeded random sample of all stocks trading that day
 
 TOP_N = 10
@@ -33,7 +31,7 @@ UNIVERSE_SAMPLE = 100
 # Assumed round-trip cost (brokerage, STT, slippage) in % of the position.
 # A guess, stated in the report; change it with --cost-pct.
 COST_PCT = 0.25
-GROUPS = ("picks", "shortlist", "universe")
+GROUPS = ("picks", "screened", "universe")
 
 
 @dataclass(frozen=True)
@@ -162,7 +160,7 @@ def run_backtest(
                 outcome = _forward_outcome(con, c.symbol, as_of, close, window, last_data_date)
                 if rank < top_n:
                     rows.append(_row(mode, as_of, c.symbol, "picks", outcome, cost_pct, c.queries_passed, score, regime))
-                rows.append(_row(mode, as_of, c.symbol, "shortlist", outcome, cost_pct, c.queries_passed, score, regime))
+                rows.append(_row(mode, as_of, c.symbol, "screened", outcome, cost_pct, c.queries_passed, score, regime))
 
             on_day = con.execute(
                 "SELECT symbol, close FROM daily_prices WHERE date = ? AND close > 0 ORDER BY symbol", [as_of]
@@ -209,9 +207,13 @@ def _fmt(v, suffix="") -> str:
 def format_report(rows: list[Row], cost_pct: float, modes=("swing", "recovery")) -> str:
     lines = ["# Backtest results", ""]
     lines += [
+        "This is a code-only replay; it does not run the LLM research agent. "
+        "The picks group contains only the top N candidates by code score (`--top-n`, default 10). "
+        "The screened group contains all query matches for comparison, not selected picks.",
+        "",
         f"Assumed round-trip cost: {cost_pct}%. Entry = close on the replay date; target +10%, stop -5%; "
-        "window 30 trading days (swing) / 60 (recovery). Ranking weights were fixed in advance and not tuned "
-        "on these results. Picks and shortlist stats count only decided picks (win / loss / time-out).",
+        "window 30 trading days (swing) / 60 (recovery). Picks and screened stats count only decided outcomes "
+        "(win / loss / time-out).",
         "",
     ]
     for mode in modes:
@@ -227,7 +229,7 @@ def format_report(rows: list[Row], cost_pct: float, modes=("swing", "recovery"))
         for y, st in s["picks_by_year"].items():
             lines.append(f"| {y} | {st['n']} | {_fmt(st['hit_rate_pct'])} | {_fmt(st['avg_return_pct'])} |")
         lines.append("")
-    lines += ["Judge score vs outcome: not available until the LLM pipeline exists (Phase 6).", ""]
+    lines += ["Judge scores are not included because this replay does not run the LLM research pipeline.", ""]
     return "\n".join(lines)
 
 
